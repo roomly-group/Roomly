@@ -203,7 +203,7 @@ function Dashboard({ stats }: { stats: AdminStats }) {
             label={t('adminDashboard.queueContracts')}
             value={stats.contracts.toRegister}
             hint={t('adminDashboard.queueContractsHint')}
-            href="#admin-contracts-queue"
+            href={APP_ROUTES.ADMIN_DESK}
             urgent={stats.contracts.toRegister > 0}
             testId="queue-contracts"
           />

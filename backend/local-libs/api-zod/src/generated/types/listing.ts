@@ -58,6 +58,10 @@ export interface Listing {
   features: ListingFeatureGroups;
   description: string;
   available: boolean;
+  /** Solo cauzione / cauzione o garanzia / solo garanzia. */
+  depositMode?: 'solo_cauzione' | 'cauzione_o_garanzia' | 'solo_garanzia';
+  /** Verifica Roomly: online solo da "verificato" (visibile al proprietario). */
+  verificationStatus?: 'in_verifica' | 'verificato';
   /** Distanza in km dall'università cercata (solo nella ricerca per università). */
   distanceKm?: number;
   /** Posizione approssimata della stanza (3 decimali, circa 100 m), solo nel dettaglio annuncio. */

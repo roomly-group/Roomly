@@ -33,7 +33,8 @@ export const listListingsQueryMaxPriceMin = 0;
 export const ListListingsQueryParams = zod.object({
   "zone": zod.coerce.string().optional(),
   "maxPrice": zod.coerce.number().min(listListingsQueryMaxPriceMin).optional(),
-  "furnished": zod.coerce.boolean().optional()
+  "furnished": zod.coerce.boolean().optional(),
+  "noDeposit": zod.coerce.boolean().optional()
 })
 
 export const ListListingsResponseItem = zod.object({
@@ -56,6 +57,8 @@ export const ListListingsResponseItem = zod.object({
   "features": ListingFeatureGroupsSchema,
   "description": zod.string(),
   "available": zod.boolean(),
+  "depositMode": zod.enum(["solo_cauzione", "cauzione_o_garanzia", "solo_garanzia"]).optional(),
+  "verificationStatus": zod.enum(["in_verifica", "verificato"]).optional(),
   "distanceKm": zod.number().optional()
 })
 export const ListListingsResponse = zod.array(ListListingsResponseItem)
@@ -143,6 +146,8 @@ export const GetListingResponse = zod.object({
   "features": ListingFeatureGroupsSchema,
   "description": zod.string(),
   "available": zod.boolean(),
+  "depositMode": zod.enum(["solo_cauzione", "cauzione_o_garanzia", "solo_garanzia"]).optional(),
+  "verificationStatus": zod.enum(["in_verifica", "verificato"]).optional(),
   "location": zod.object({ "latitude": zod.number(), "longitude": zod.number() }).optional(),
   "university": zod.object({ "name": zod.string(), "latitude": zod.number(), "longitude": zod.number() }).optional(),
   "nearbyPlaces": zod.array(zod.object({ "category": zod.enum(["transport", "supermarket", "pharmacy", "cafe", "gym", "library"]), "name": zod.string(), "latitude": zod.number(), "longitude": zod.number(), "meters": zod.number() })).optional()

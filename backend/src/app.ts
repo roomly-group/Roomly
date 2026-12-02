@@ -9,7 +9,8 @@ import { isAllowedOrigin } from "./lib/origins.js";
 import { requireOriginSecret } from "./middleware/originSecret.js";
 import { requireCsrfToken } from "./middleware/csrf.js";
 import { errorHandler, HttpError } from "./middleware/errorHandler.js";
-import { API_BASE_PATH, CSRF_HEADER_NAME } from "@workspace/api-zod";
+import { API_BASE_PATH, CSRF_HEADER_NAME, FLOW_ROUTE_PATHS } from "@workspace/api-zod";
+import { stripeWebhook } from "./routes/flow.js";
 
 // ===================== CONFIGURATION =====================
 
@@ -71,6 +72,9 @@ app.use(
     },
   }),
 );
+// Stripe webhook: needs the raw body for its signature, and Stripe calls it
+// server to server (no Vercel secret, no CSRF cookie). The signature is the check.
+app.post(`${API_BASE_PATH}${FLOW_ROUTE_PATHS.STRIPE_WEBHOOK}`, express.raw({ type: "application/json", limit: "1mb" }), stripeWebhook);
 // Reject requests that skip Vercel and hit the Railway URL directly (see middleware/originSecret.ts).
 app.use(requireOriginSecret);
 // Apply CORS middleware with restricted origins (see lib/origins.ts)

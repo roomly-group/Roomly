@@ -1,9 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Check, ChevronDown, ChevronRight, MessageCircle } from 'lucide-react';
 import { Link } from 'wouter';
 import { useQueryClient } from '@tanstack/react-query';
 import { getListConversationsQueryKey } from '@workspace/api-client-react';
-import type { StudentContractStage, StudentJourneyItem, StudentPastContractItem } from '@workspace/api-zod';
+import { signingPayment, type CoverageChoice, type StudentContractStage, type StudentJourneyItem, type StudentPastContractItem } from '@workspace/api-zod';
 import { useLanguage } from '@/lib/i18n';
 import { APP_ROUTES } from '@/lib/constants';
 import { cn } from '@/lib/utils';
@@ -11,6 +11,7 @@ import { useFormat } from '@/hooks/use-format';
 import { useToast } from '@/hooks/use-toast';
 import { useCancelConversation } from '@/hooks/use-cancel-conversation';
 import { getStudentContractQueryKey, useStudentContract } from '@/hooks/use-student-contract';
+import { useChooseCoverage, usePayContract } from '@/hooks/use-flow';
 import { AppShell, Avatar } from '@/components/layout/app-shell';
 import { PageIntro } from '@/components/shared/page-intro';
 import { EmptyState } from '@/components/shared/empty-state';
@@ -28,8 +29,9 @@ import {
 
 // "Il mio contratto": the student's side of a rental, from the request to the
 // stay. Everything shown comes from GET /api/me/contract (real requests and
-// contracts). Steps Roomly does not handle yet (payments, e-signature, entry
-// report) are not shown: the owner manages contract and registration by hand.
+// contracts). After the acceptance the student picks deposit or guarantee,
+// Roomly prepares the contract, the student signs and pays (entry fee + first
+// month), Roomly registers it with the Agenzia delle Entrate, then move-in.
 
 type TranslationKey = Parameters<ReturnType<typeof useLanguage>['t']>[0];
 type Translate = ReturnType<typeof useLanguage>['t'];
@@ -44,7 +46,15 @@ const STUDENT_CONTRACT_TEST_IDS = {
   BUTTON_OTHER_PREFIX: 'button-other-journey-',
   BUTTON_PAST_TOGGLE: 'button-past-contracts',
   LINK_FIND_ROOM: 'link-contract-find-room',
+  BUTTON_COVERAGE_PREFIX: 'button-coverage-',
+  BUTTON_PAY: 'button-pay-signing',
+  BUTTON_PAY_RENT: 'button-pay-rent',
 } as const;
+
+const COVERAGE_LABELS: Record<CoverageChoice, { label: TranslationKey; hint: TranslationKey }> = {
+  cauzione: { label: 'studentContract.coverageDeposit', hint: 'studentContract.coverageDepositHint' },
+  garanzia: { label: 'studentContract.coverageGuarantee', hint: 'studentContract.coverageGuaranteeHint' },
+};
 
 /** The step bar, in order. */
 const STEPS: { stage: StudentContractStage; label: TranslationKey }[] = [
@@ -207,11 +217,17 @@ function ChatLink({ href, tone, label, className }: { href: string; tone: keyof 
 type TimelineState = 'done' | 'current' | 'todo';
 type TimelineItem = { key: string; label: string; meta?: string; state: TimelineState };
 
-/** "A che punto siamo": every step from the accepted request to moving in. */
+/**
+ * "A che punto siamo": richiesta accettata, garanzia o cauzione, contratto
+ * preparato da Roomly, firma e pagamento, registrazione AdE a cura di Roomly,
+ * ingresso in stanza.
+ */
 function buildTimeline(journey: StudentJourneyItem, today: string, t: Translate, short: (value: string) => string): TimelineItem[] {
   const contract = journey.contract;
   const signed = isSigned(journey);
   const sent = signed || contract?.status === 'in_attesa_firma';
+  const covered = journey.coverage != null || contract != null;
+  const signedAndPaid = signed && (contract?.signingPaid ?? false);
   return [
     {
       key: 'accepted',
@@ -220,27 +236,39 @@ function buildTimeline(journey: StudentJourneyItem, today: string, t: Translate,
       meta: journey.acceptedAt ? short(journey.acceptedAt) : undefined,
     },
     {
+      key: 'coverage',
+      label: t('studentContract.tlCoverage'),
+      state: covered ? 'done' : 'current',
+      meta: journey.coverage ? t(COVERAGE_LABELS[journey.coverage].label) : covered ? undefined : t('studentContract.metaToChoose'),
+    },
+    {
       key: 'prepared',
       label: t('studentContract.tlPrepared'),
-      state: sent ? 'done' : 'current',
-      meta: sent ? (contract?.signatureRequestedAt ? short(contract.signatureRequestedAt) : undefined) : t('studentContract.metaInProgress'),
+      state: sent ? 'done' : covered ? 'current' : 'todo',
+      meta: sent
+        ? contract?.signatureRequestedAt
+          ? short(contract.signatureRequestedAt)
+          : undefined
+        : covered
+          ? t('studentContract.metaInProgress')
+          : t('studentContract.metaByRoomly'),
     },
     {
       key: 'signed',
       label: t('studentContract.tlSigned'),
-      state: signed ? 'done' : sent ? 'current' : 'todo',
-      meta: signed ? (contract?.signedOn ? short(contract.signedOn) : undefined) : sent ? t('studentContract.metaNow') : undefined,
+      state: signedAndPaid ? 'done' : sent ? 'current' : 'todo',
+      meta: signedAndPaid ? (contract?.signedOn ? short(contract.signedOn) : undefined) : sent ? t('studentContract.metaNow') : undefined,
     },
     {
       key: 'registered',
       label: t('studentContract.tlRegistered'),
       state: contract?.registeredOn ? 'done' : 'todo',
-      meta: contract?.registeredOn ? short(contract.registeredOn) : t('studentContract.metaByOwner'),
+      meta: contract?.registeredOn ? short(contract.registeredOn) : t('studentContract.metaByRoomly'),
     },
     {
       key: 'move-in',
       label: t('studentContract.tlMoveIn'),
-      state: journey.stage === 'move_in' ? 'current' : 'todo',
+      state: contract?.movedInOn ? 'done' : journey.stage === 'move_in' ? 'current' : 'todo',
       meta: contract ? (contract.startDate === today ? t('studentContract.metaToday') : short(contract.startDate)) : undefined,
     },
   ];
@@ -303,14 +331,15 @@ function TermsCard({ journey, chatHref }: { journey: StudentJourneyItem; chatHre
       value: `${dates.long(contract.startDate)} – ${dates.long(contract.endDate)} · ${fill(t('contracts.months'), { n: contract.months })}`,
     },
   ];
-  if (contract.deposit != null) rows.push({ label: t('studentContract.termDeposit'), value: dates.price(contract.deposit) });
+  if (journey.coverage === 'garanzia') rows.push({ label: t('studentContract.termDeposit'), value: t('studentContract.termGuarantee') });
+  else if (contract.deposit != null) rows.push({ label: t('studentContract.termDeposit'), value: dates.price(contract.deposit) });
   rows.push({ label: t('studentContract.termType'), value: t('studentContract.termTypeValue') });
   if (isSigned(journey)) {
     rows.push({
       label: t('studentContract.termRegistration'),
       value: contract.registeredOn
         ? fill(t('studentContract.termRegisteredOn'), { date: dates.long(contract.registeredOn) })
-        : t('studentContract.termRegistrationByOwner'),
+        : t('studentContract.termRegistrationByRoomly'),
     });
   }
   // Before signing, the student can still ask for changes.
@@ -334,6 +363,183 @@ function TermsCard({ journey, chatHref }: { journey: StudentJourneyItem; chatHre
             {t('studentContract.askChangeLink')}
           </Link>
         </p>
+      )}
+    </section>
+  );
+}
+
+/** After the acceptance: the student picks deposit or guarantee (only the deposit while the guarantee is off). */
+function CoverageCard({ journey }: { journey: StudentJourneyItem }) {
+  const { t } = useLanguage();
+  const { toast } = useToast();
+  const choose = useChooseCoverage();
+  const [picked, setPicked] = useState<CoverageChoice>(journey.coverageOptions[0] ?? 'cauzione');
+
+  if (journey.coverage) {
+    return (
+      <section className={cn(CARD_CLASS, 'p-6')}>
+        <h2 className={CARD_TITLE_CLASS}>{t('studentContract.coverageTitle')}</h2>
+        <p className="mt-2 leading-6 text-ink">
+          {fill(t('studentContract.coverageChosen'), { choice: t(COVERAGE_LABELS[journey.coverage].label) })}
+        </p>
+        <p className="mt-1 text-sm leading-6 text-sage">{t(COVERAGE_LABELS[journey.coverage].hint)}</p>
+      </section>
+    );
+  }
+  if (journey.conversationId == null || journey.coverageOptions.length === 0) return null;
+  const conversationId = journey.conversationId;
+
+  const confirm = async () => {
+    try {
+      await choose.mutateAsync({ conversationId, choice: picked });
+    } catch {
+      toast({ title: t('studentContract.coverageFailed'), variant: 'destructive' });
+    }
+  };
+
+  return (
+    <section className={cn(CARD_CLASS, 'p-6')}>
+      <h2 className={CARD_TITLE_CLASS}>{t('studentContract.coverageTitle')}</h2>
+      <p className="mt-1 text-sm leading-6 text-sage">{t('studentContract.coverageText')}</p>
+      <div className="mt-4 space-y-2" role="radiogroup" aria-label={t('studentContract.coverageTitle')}>
+        {journey.coverageOptions.map((option) => (
+          <button
+            key={option}
+            type="button"
+            role="radio"
+            aria-checked={picked === option}
+            onClick={() => setPicked(option)}
+            className={cn(
+              'block w-full rounded-xl border px-4 py-3 text-left transition-colors',
+              picked === option ? 'border-shutter bg-mint-mist' : 'border-field hover:border-shutter',
+            )}
+            data-testid={`${STUDENT_CONTRACT_TEST_IDS.BUTTON_COVERAGE_PREFIX}${option}`}
+          >
+            <span className="block font-black text-pine">{t(COVERAGE_LABELS[option].label)}</span>
+            <span className="mt-0.5 block text-sm leading-6 text-sage">{t(COVERAGE_LABELS[option].hint)}</span>
+          </button>
+        ))}
+      </div>
+      <button
+        type="button"
+        onClick={() => void confirm()}
+        disabled={choose.isPending}
+        className={cn(BUTTON_CLASS, BUTTON_TONES.amber, 'mt-4 w-full disabled:opacity-60')}
+      >
+        {t('studentContract.coverageConfirm')}
+      </button>
+    </section>
+  );
+}
+
+/** Signing: entry fee + first month, what the entry fee buys, and the pay button. */
+function PaymentCard({ journey, paymentsEnabled }: { journey: StudentJourneyItem; paymentsEnabled: boolean }) {
+  const { t } = useLanguage();
+  const { toast } = useToast();
+  const dates = useDates();
+  const pay = usePayContract();
+  const contract = journey.contract;
+  if (!contract) return null;
+  const amounts = signingPayment(contract.monthlyRent);
+
+  if (contract.signingPaid) {
+    return (
+      <section className={cn(CARD_CLASS, 'flex items-center gap-3 p-6')}>
+        <StepDot state="done" />
+        <p className="font-black text-pine">{t('studentContract.payDone')}</p>
+      </section>
+    );
+  }
+
+  const start = async () => {
+    try {
+      await pay.mutateAsync({ contractId: contract.id, kind: 'firma' });
+    } catch {
+      toast({ title: t('studentContract.payFailed'), variant: 'destructive' });
+    }
+  };
+  const benefits: TranslationKey[] = [
+    'studentContract.payIncludes1',
+    'studentContract.payIncludes2',
+    'studentContract.payIncludes3',
+    'studentContract.payIncludes4',
+  ];
+
+  return (
+    <section className={cn(CARD_CLASS, 'p-6')}>
+      <h2 className={CARD_TITLE_CLASS}>{t('studentContract.payTitle')}</h2>
+      <dl className="mt-3 divide-y divide-line">
+        <div className="flex justify-between gap-4 py-2.5">
+          <dt className="text-sm text-sage">{t('studentContract.payEntryFee')}</dt>
+          <dd className="text-sm font-black text-ink">{dates.price(amounts.entryFee)}</dd>
+        </div>
+        <div className="flex justify-between gap-4 py-2.5">
+          <dt className="text-sm text-sage">{t('studentContract.payFirstMonth')}</dt>
+          <dd className="text-sm font-black text-ink">{dates.price(amounts.firstMonth)}</dd>
+        </div>
+        <div className="flex justify-between gap-4 py-2.5">
+          <dt className="text-sm font-black text-pine">{t('studentContract.payTotal')}</dt>
+          <dd className="font-black text-pine">{dates.price(amounts.total)}</dd>
+        </div>
+      </dl>
+      <p className="mt-2 text-sm leading-6 text-sage">{t('studentContract.payFirstMonthHeld')}</p>
+      {journey.coverage !== 'garanzia' && contract.deposit != null && (
+        <p className="mt-1 text-sm leading-6 text-sage">{fill(t('studentContract.payDepositDirect'), { price: dates.price(contract.deposit) })}</p>
+      )}
+      <h3 className="mt-5 font-black text-pine">{t('studentContract.payIncludesTitle')}</h3>
+      <ul className="mt-2 space-y-2">
+        {benefits.map((benefit) => (
+          <li key={benefit} className="flex items-start gap-2 text-sm leading-6 text-ink">
+            <Check size={16} strokeWidth={3} className="mt-1 shrink-0 text-shutter" aria-hidden />
+            {t(benefit)}
+          </li>
+        ))}
+      </ul>
+      {paymentsEnabled ? (
+        <button
+          type="button"
+          onClick={() => void start()}
+          disabled={pay.isPending}
+          className={cn(BUTTON_CLASS, BUTTON_TONES.amber, 'mt-5 w-full disabled:opacity-60')}
+          data-testid={STUDENT_CONTRACT_TEST_IDS.BUTTON_PAY}
+        >
+          {fill(t('studentContract.payButton'), { price: dates.price(amounts.total) })}
+        </button>
+      ) : (
+        <p className="mt-5 rounded-xl bg-cream px-4 py-3 text-sm font-bold text-pine">{t('studentContract.payUnavailable')}</p>
+      )}
+    </section>
+  );
+}
+
+/** After moving in, the monthly rent goes through Roomly. */
+function RentCard({ journey, paymentsEnabled }: { journey: StudentJourneyItem; paymentsEnabled: boolean }) {
+  const { t } = useLanguage();
+  const { toast } = useToast();
+  const pay = usePayContract();
+  const contract = journey.contract;
+  if (!contract?.movedInOn) return null;
+  const start = async () => {
+    try {
+      await pay.mutateAsync({ contractId: contract.id, kind: 'affitto' });
+    } catch {
+      toast({ title: t('studentContract.payFailed'), variant: 'destructive' });
+    }
+  };
+  return (
+    <section className={cn(CARD_CLASS, 'p-6')}>
+      <h2 className={CARD_TITLE_CLASS}>{t('studentContract.rentTitle')}</h2>
+      <p className="mt-2 leading-6 text-ink">{t('studentContract.rentText')}</p>
+      {paymentsEnabled && (
+        <button
+          type="button"
+          onClick={() => void start()}
+          disabled={pay.isPending}
+          className={cn(BUTTON_CLASS, BUTTON_TONES.secondary, 'mt-4 w-full disabled:opacity-60')}
+          data-testid={STUDENT_CONTRACT_TEST_IDS.BUTTON_PAY_RENT}
+        >
+          {t('studentContract.rentButton')}
+        </button>
       )}
     </section>
   );
@@ -387,7 +593,17 @@ function RequestDetails({ journey, onCancel }: { journey: StudentJourneyItem; on
 }
 
 /** The selected rental: hero panel plus the cards of its stage. */
-function JourneyView({ journey, today, onCancel }: { journey: StudentJourneyItem; today: string; onCancel: () => void }) {
+function JourneyView({
+  journey,
+  today,
+  paymentsEnabled,
+  onCancel,
+}: {
+  journey: StudentJourneyItem;
+  today: string;
+  paymentsEnabled: boolean;
+  onCancel: () => void;
+}) {
   const { t } = useLanguage();
   const dates = useDates();
   const contract = journey.contract;
@@ -456,6 +672,7 @@ function JourneyView({ journey, today, onCancel }: { journey: StudentJourneyItem
             )}
           </div>
         </HeroPanel>
+        <RentCard journey={journey} paymentsEnabled={paymentsEnabled} />
         <TermsCard journey={journey} chatHref={chatHref} />
         <section className={cn(CARD_CLASS, 'p-6')}>
           <h2 className={CARD_TITLE_CLASS}>{t('studentContract.endTitle')}</h2>
@@ -480,11 +697,12 @@ function JourneyView({ journey, today, onCancel }: { journey: StudentJourneyItem
             {contract.signedOn && `${fill(t('studentContract.signedOn'), { date: dates.long(contract.signedOn) })} `}
             {contract.registeredOn
               ? fill(t('studentContract.registeredOn'), { date: dates.long(contract.registeredOn) })
-              : t('studentContract.registrationByOwner')}
+              : t('studentContract.registrationByRoomly')}
           </p>
           {chatHref && <ChatLink href={chatHref} tone="secondary" label={t('studentContract.openChat')} className="mt-5" />}
         </HeroPanel>
         {timeline}
+        {!contract.signingPaid && <PaymentCard journey={journey} paymentsEnabled={paymentsEnabled} />}
         <TermsCard journey={journey} chatHref={chatHref} />
       </div>
     );
@@ -500,9 +718,10 @@ function JourneyView({ journey, today, onCancel }: { journey: StudentJourneyItem
               ? fill(t('studentContract.readyText'), { date: dates.long(contract.signatureRequestedAt) })
               : t('studentContract.readyTextNoDate')}
           </p>
-          {chatHref && <ChatLink href={chatHref} tone="amber" label={t('studentContract.openChat')} className="mt-5 w-full" />}
+          {chatHref && <ChatLink href={chatHref} tone="secondary" label={t('studentContract.openChat')} className="mt-5 w-full" />}
         </HeroPanel>
         {timeline}
+        <PaymentCard journey={journey} paymentsEnabled={paymentsEnabled} />
         <TermsCard journey={journey} chatHref={chatHref} />
       </div>
     );
@@ -516,6 +735,7 @@ function JourneyView({ journey, today, onCancel }: { journey: StudentJourneyItem
         <p className="mt-1 leading-6 text-mint-wash">{t('studentContract.acceptedText')}</p>
         {chatHref && <ChatLink href={chatHref} tone="secondary" label={t('studentContract.openChat')} className="mt-5" />}
       </HeroPanel>
+      {!contract && <CoverageCard journey={journey} />}
       {timeline}
       <TermsCard journey={journey} chatHref={chatHref} />
     </div>
@@ -607,6 +827,17 @@ export function StudentContractPage() {
   const [selected, setSelected] = useState(0);
   const [confirmCancel, setConfirmCancel] = useState(false);
 
+  // Back from Stripe Checkout (?pagamento=ok): thank the student, drop the flag.
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('pagamento') !== 'ok') return;
+    toast({ title: t('studentContract.payReturned') });
+    params.delete('pagamento');
+    const query = params.toString();
+    window.history.replaceState(null, '', `${window.location.pathname}${query ? `?${query}` : ''}`);
+    void client.invalidateQueries({ queryKey: getStudentContractQueryKey() });
+  }, [client, t, toast]);
+
   const journeys = data?.journeys ?? [];
   // The list can shrink after a refresh (e.g. a cancelled request): fall back to the first one.
   const selectedIndex = selected < journeys.length ? selected : 0;
@@ -654,7 +885,12 @@ export function StudentContractPage() {
             {journey ? (
               <div>
                 <StepBar stage={journey.stage} />
-                <JourneyView journey={journey} today={data.today} onCancel={() => setConfirmCancel(true)} />
+                <JourneyView
+                  journey={journey}
+                  today={data.today}
+                  paymentsEnabled={data.paymentsEnabled}
+                  onCancel={() => setConfirmCancel(true)}
+                />
               </div>
             ) : (
               <EmptyState

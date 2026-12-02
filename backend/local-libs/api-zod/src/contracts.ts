@@ -1,4 +1,5 @@
 import * as zod from "zod";
+import { COVERAGE_CHOICES } from "./flow";
 
 // ===================== CONFIGURATION =====================
 
@@ -139,6 +140,10 @@ export const StudentContractDetails = zod.object({
   signatureRequestedAt: zod.string().nullable(),
   signedOn: IsoDate.nullable(),
   registeredOn: IsoDate.nullable(),
+  /** Entry fee + first month paid at signing (Stripe). */
+  signingPaid: zod.boolean(),
+  /** Roomly confirmed the move-in: the first month was released to the owner. */
+  movedInOn: IsoDate.nullable(),
 });
 
 /** One open rental of the student: a request still in play, or a live contract. */
@@ -154,6 +159,10 @@ export const StudentJourney = zod.object({
   ownerName: zod.string(),
   ownerPhotoUrl: zod.string().nullable(),
   ownerVerified: zod.boolean(),
+  /** Deposit or guarantee chosen by the student after the acceptance (null = not chosen yet). */
+  coverage: zod.enum(COVERAGE_CHOICES).nullable(),
+  /** What the student may choose for this room (only "cauzione" while the guarantee is not live). */
+  coverageOptions: zod.array(zod.enum(COVERAGE_CHOICES)),
   contract: StudentContractDetails.nullable(),
 });
 
@@ -171,6 +180,8 @@ export const StudentContractOverviewResponse = zod.object({
   /** Open rentals, the most advanced first: the page shows the first one. */
   journeys: zod.array(StudentJourney),
   pastContracts: zod.array(StudentPastContract),
+  /** Online payment at signing is available (Stripe configured). */
+  paymentsEnabled: zod.boolean(),
   /** Today in Europe/Rome, the date every stage above was computed against. */
   today: IsoDate,
 });

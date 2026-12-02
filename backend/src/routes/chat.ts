@@ -19,6 +19,8 @@ import {
   SAFETY_ERROR_CODES,
 } from "@workspace/api-zod";
 import { errorForLog, logger } from "../lib/logger.js";
+import { insertMessage, postSystemMessage, type MessageRow } from "../lib/chat-system.js";
+import { hidePhoneNumbers } from "../lib/contact-masking.js";
 
 // ===================== CONFIGURATION =====================
 
@@ -75,15 +77,6 @@ type ConversationRow = {
   messaggi?: Array<{ testo: string; mittente_id: string | null; created_at: string; tipo: string }> | null;
 };
 
-type MessageRow = {
-  id: number;
-  conversazione_id: number;
-  mittente_id: string | null;
-  testo: string;
-  created_at: string;
-  letto?: boolean;
-  tipo: string;
-};
 
 // Tabelle: conversazioni (1 per stanza+studente), conversazioni_utenti
 // (i due partecipanti), messaggi. Il proprietario è quello della stanza;
@@ -133,7 +126,8 @@ const toConversation = (row: ConversationRow, userId: string, unreadCount: numbe
   const other = (row.partecipanti ?? []).find((p) => p.utente_id !== userId);
   const last = row.messaggi?.[0];
   // A deleted user's text was wiped: no preview for it.
-  const preview = last && last.tipo !== DELETED_MESSAGE_TYPE ? last.testo : "";
+  // Phone numbers never appear in the inbox preview (the chat itself shows them after signing).
+  const preview = last && last.tipo !== DELETED_MESSAGE_TYPE ? (last.tipo === "testo" ? hidePhoneNumbers(last.testo) : last.testo) : "";
   const role = roleOf(row, userId);
   // The other person of the chat, from the chat itself (their membership row may be gone).
   const otherId = role === "owner" ? row.studente_id : ownerIdOf(row);
@@ -178,11 +172,12 @@ async function conversationResponseFor(conversationId: number, userId: string) {
 const sendBlocked = (res: Response) =>
   res.status(409).json({ error: "Chat is blocked", code: SAFETY_ERROR_CODES.BLOCKED });
 
-const toMessage = (row: MessageRow, ownerId: string | undefined) => ({
+const toMessage = (row: MessageRow, ownerId: string | undefined, contactsVisible = true) => ({
   id: row.id,
   conversationId: row.conversazione_id,
   // tipo "eliminato": its author deleted their account, the UI shows "Message deleted".
-  body: row.tipo === DELETED_MESSAGE_TYPE ? "" : row.testo,
+  // Phone numbers stay hidden until the contract is signed: chat only in the app.
+  body: row.tipo === DELETED_MESSAGE_TYPE ? "" : contactsVisible || row.tipo !== "testo" ? row.testo : hidePhoneNumbers(row.testo),
   // Ruolo di chi ha scritto nella conversazione: la UI lo confronta col ruolo
   // con cui l'utente sta guardando la chat (studente / proprietario).
   sender: row.mittente_id === ownerId ? "owner" : "student",
@@ -223,28 +218,16 @@ async function loadConversationFor(id: number, userId: string) {
   return { status: 200 as const, ownerId, otherId };
 }
 
-// Salva il messaggio e aggiorna l'orario della conversazione (per l'ordinamento).
-async function insertMessage(
-  conversationId: number,
-  senderId: string,
-  body: string,
-  tipo: "testo" | "sistema" = "testo",
-) {
+/** True once the request has a signed (or registered/ended) contract: contacts may be shared. */
+async function conversationHasSignedContract(conversationId: number): Promise<boolean> {
   const { data, error } = await supabaseAdmin
-    .from("messaggi")
-    .insert({ conversazione_id: conversationId, mittente_id: senderId, testo: body, tipo })
-    .select("id, conversazione_id, mittente_id, testo, created_at, tipo")
-    .single();
+    .from("contratti")
+    .select("id")
+    .eq("conversazione_id", conversationId)
+    .in("stato", ["firmato", "registrato", "concluso"])
+    .limit(1);
   if (error) throw error;
-  const message = data as MessageRow;
-
-  const { error: updateError } = await supabaseAdmin
-    .from("conversazioni")
-    .update({ updated_at: message.created_at })
-    .eq("id", conversationId);
-  if (updateError) logger.error({ error: errorForLog(updateError) }, "Failed to bump conversation updated_at");
-
-  return message;
+  return (data ?? []).length > 0;
 }
 
 function serverError(res: Response, label: string, error: unknown) {
@@ -319,11 +302,11 @@ router.post(API_ROUTE_PATHS.CONVERSATIONS, requireAuth, requireAppAccess, messag
   try {
     const { data: room, error: roomError } = await supabaseAdmin
       .from("stanze")
-      .select("id, proprietario_id, attiva, stato")
+      .select("id, proprietario_id, attiva, stato, verifica_stato")
       .eq("id", listingId)
       .maybeSingle();
     if (roomError) throw roomError;
-    if (!room || !room.attiva || !room.proprietario_id) {
+    if (!room || !room.attiva || room.verifica_stato !== "verificato" || !room.proprietario_id) {
       return res.status(404).json({ error: "Listing not found" });
     }
     if (room.proprietario_id === userId) {
@@ -524,7 +507,8 @@ router.get(API_ROUTE_PATHS.CONVERSATION_MESSAGES, requireAuth, chatReadLimiter, 
       if (readError) logger.error({ error: errorForLog(readError) }, "Failed to mark messages as read");
     }
 
-    return res.json(ListMessagesResponse.parse(rows.map((row) => toMessage(row, found.ownerId))));
+    const contactsVisible = await conversationHasSignedContract(id.data);
+    return res.json(ListMessagesResponse.parse(rows.map((row) => toMessage(row, found.ownerId, contactsVisible))));
   } catch (error) {
     return serverError(res, "Error listing messages:", error);
   }
@@ -563,7 +547,8 @@ router.post(API_ROUTE_PATHS.CONVERSATION_MESSAGES, requireAuth, messageLimiter, 
     if (found.otherId && (await isBlockedBetween(userId, found.otherId))) return sendBlocked(res);
 
     const message = await insertMessage(id.data, userId, body);
-    return res.status(201).json(SendMessageResponse.parse(toMessage(message, found.ownerId)));
+    const contactsVisible = await conversationHasSignedContract(id.data);
+    return res.status(201).json(SendMessageResponse.parse(toMessage(message, found.ownerId, contactsVisible)));
   } catch (error) {
     return serverError(res, "Error sending message:", error);
   }
@@ -596,15 +581,6 @@ async function loadRequestContext(id: number, userId: string) {
   const isStudent = ctx.studente_id === userId;
   if (!isOwner && !isStudent) return null;
   return { ctx, isOwner, isStudent };
-}
-
-// Il messaggio di sistema è solo informativo: se fallisce non annulliamo l'azione.
-async function postSystemMessage(conversationId: number, userId: string, text: string) {
-  try {
-    await insertMessage(conversationId, userId, text, "sistema");
-  } catch (error) {
-    logger.error({ error: errorForLog(error) }, "Failed to insert system message");
-  }
 }
 
 // Passa la richiesta da "in_attesa" a `next` in modo atomico: l'UPDATE è

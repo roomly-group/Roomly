@@ -26,6 +26,8 @@ import {
   ROOM_PHOTO_MAX_SIZE_BYTES,
 } from '@workspace/api-zod';
 import { useFormat } from '@/hooks/use-format';
+import { DepositModeField, RentCapWarning, VerificationNotice } from '@/components/shared/listing-flow-fields';
+import type { ListingDepositMode, ListingVerificationStatus } from '@workspace/api-zod';
 
 type EditableListingPhoto = {
   id: number;
@@ -34,6 +36,7 @@ type EditableListingPhoto = {
 };
 
 type ListingForm = ListingFeaturesValue & {
+  depositMode: ListingDepositMode;
   title: string;
   price: number;
   description: string;
@@ -74,6 +77,7 @@ export function EditListingPage() {
   // The server refused the data (400): shown next to the save button, the form stays (RMY-16).
   const [saveError, setSaveError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
+  const [verificationStatus, setVerificationStatus] = useState<ListingVerificationStatus | null>(null);
   const [form, setForm] = useState<ListingForm>({
     title: '',
     price: 0,
@@ -81,6 +85,7 @@ export function EditListingPage() {
     ...EMPTY_LISTING_FEATURES,
     address: '',
     city: '',
+    depositMode: 'solo_cauzione',
     postcode: '',
     latitude: 0,
     longitude: 0,
@@ -114,7 +119,7 @@ export function EditListingPage() {
     setLoading(true);
     setError(null);
     // customFetch resolves with the parsed JSON body and throws ApiError on non-2xx.
-    customFetch<Partial<ListingForm> & { photos?: EditableListingPhoto[] }>(`${API_BASE_PATH}${API_ROUTE_PATHS.OWNER_LISTINGS}/${listingId}`, {
+    customFetch<Partial<ListingForm> & { photos?: EditableListingPhoto[]; verificationStatus?: ListingVerificationStatus }>(`${API_BASE_PATH}${API_ROUTE_PATHS.OWNER_LISTINGS}/${listingId}`, {
       method: 'GET',
       credentials: 'include',
     })
@@ -135,8 +140,10 @@ export function EditListingPage() {
           postcode: data.postcode ?? '',
           latitude: Number(data.latitude ?? 0),
           longitude: Number(data.longitude ?? 0),
+          depositMode: data.depositMode ?? 'solo_cauzione',
         };
         setForm(listingData);
+        setVerificationStatus(data.verificationStatus ?? null);
         setExistingPhotos(data.photos ?? []);
         setLoading(false);
       })
@@ -248,6 +255,7 @@ export function EditListingPage() {
       postcode: form.postcode,
       latitude: form.latitude,
       longitude: form.longitude,
+      depositMode: form.depositMode,
     };
 
     setIsSaving(true);
@@ -354,6 +362,7 @@ export function EditListingPage() {
 
         <form onSubmit={submit} className="grid gap-6 lg:grid-cols-[1fr_300px]">
           <div className="surface rounded-2xl p-5 sm:p-7">
+            <VerificationNotice status={verificationStatus} />
             <Field label={t('newListing.titleLabel')} hint={t('newListing.titleHint')}>
               <input
                 value={form.title}
@@ -402,7 +411,10 @@ export function EditListingPage() {
                   {t('newListing.priceTooHigh').replace('{price}', format.price(LISTING_INPUT_LIMITS.PRICE_MAX_EUR))}
                 </span>
               )}
+              <RentCapWarning price={Number(form.price)} city={form.city} />
             </Field>
+
+            <DepositModeField value={form.depositMode ?? 'solo_cauzione'} onChange={(mode) => setForm((current) => ({ ...current, depositMode: mode }))} />
 
             <Field label={t('newListing.detailsLabel')} hint={t('newListing.detailsHint')}>
               <textarea

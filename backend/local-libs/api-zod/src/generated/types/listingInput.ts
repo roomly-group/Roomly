@@ -28,6 +28,7 @@ export interface ListingInput {
   apartmentLayout?: string | null;
   /** Arredata (`mobili_inclusi`). Se false gli arredi vengono svuotati. */
   furnished?: boolean;
+  depositMode?: 'solo_cauzione' | 'cauzione_o_garanzia' | 'solo_garanzia';
   petsAllowed?: boolean;
   smokersAllowed?: boolean;
   /** Caratteristiche per gruppo, con il nome della colonna di `stanze` come chiave. */

@@ -1,4 +1,6 @@
 import { useState } from 'react';
+import type { ListingVerificationStatus } from '@workspace/api-zod';
+import { VerificationBadge } from '@/components/shared/listing-flow-fields';
 import { ArrowRight, Check, Eye, Inbox, MessageCircle, MoreHorizontal, PenLine, Plus, Trash2, X } from 'lucide-react';
 import { Link } from 'wouter';
 import type { Conversation } from '@workspace/api-client-react';
@@ -166,7 +168,9 @@ function OwnerListingRow({
   rented,
   conversationId,
   coverPhotoUrl,
+  verificationStatus,
 }: {
+  verificationStatus?: ListingVerificationStatus;
   id: number;
   title: string;
   zone: string;
@@ -260,6 +264,7 @@ function OwnerListingRow({
               {rented ? <Check size={12} aria-hidden /> : <span className={cn('h-1.5 w-1.5 rounded-full', available ? 'bg-shutter' : 'bg-sage')} aria-hidden />}
               {statusText}
             </span>
+            <VerificationBadge status={verificationStatus} />
           </span>
           <span className="mt-0.5 block truncate text-xs text-sage">{zone}</span>
         </span>
@@ -495,6 +500,7 @@ export function OwnerDashboard() {
                         rented={Boolean(rentedConversation)}
                         conversationId={rentedConversation?.id}
                         coverPhotoUrl={listing.coverPhotoUrl}
+                        verificationStatus={listing.verificationStatus}
                       />
                     );
                   })}

@@ -35,6 +35,7 @@ import { hideSafetyTip, isSafetyTipHidden, looksLikeScamRisk } from '@/lib/scam-
 import { useSetBlocked } from '@/hooks/use-safety';
 import { ReportDialog, type ReportSubject } from '@/components/shared/report-dialog';
 import { useFormat } from '@/hooks/use-format';
+import { ChatVisits } from '@/components/chat-visits';
 
 // ===================== CONFIGURATION =====================
 
@@ -860,6 +861,8 @@ function ConversationPanel({
             </div>
           </div>
         )}
+
+        {conversation && <ChatVisits conversation={conversation} />}
 
         {copied && (
           <p

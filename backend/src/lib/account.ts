@@ -4,6 +4,7 @@ import { VERIFICATION_BUCKET, VERIFICATION_TABLE } from "./verification.js";
 import { ROOM_PHOTO_BUCKET, createRoomPhotoSignedUrl, getRoomPhotoPath } from "./room-photos.js";
 import { BLOCKS_TABLE } from "./blocks.js";
 import { listFiles } from "./storage-files.js";
+import { GUARANTEE_BUCKET } from "./guarantee.js";
 import { DELETED_MESSAGE_TYPE } from "@workspace/api-zod";
 
 // Account deletion (DELETE /api/me) and personal-data export (GET /api/me/export),
@@ -36,7 +37,7 @@ const ROWS_PAGE_SIZE = 1000 as const;
 /** Conversation ids per `.in()` filter, keeps the request URL short. */
 const ID_CHUNK_SIZE = 200 as const;
 /** Folder depth of each bucket below the user/room folder: <uid>/<file>, <uid>/<attempt>/<file>, <room>/<file>. */
-const FOLDER_DEPTH = { profile: 1, verification: 2, room: 1 } as const;
+const FOLDER_DEPTH = { profile: 1, verification: 2, room: 1, guarantee: 1 } as const;
 /** Name shown in the export for the other person of a chat when they deleted their account. */
 const EXPORT_DELETED_USER_NAME = "Deleted user" as const;
 /** Fallback name in the export when the other person has no name. */
@@ -46,7 +47,7 @@ const EXPORT_NOTE =
   "Your personal data held by Roomly. Photo links stop working one hour after the export. Identity documents are not included as files: ask us at the address in the privacy policy if you want a copy." as const;
 
 /** Files of one user, by bucket. */
-type UserFiles = Record<typeof PROFILE_PHOTO_BUCKET | typeof VERIFICATION_BUCKET | typeof ROOM_PHOTO_BUCKET, string[]>;
+type UserFiles = Record<typeof PROFILE_PHOTO_BUCKET | typeof VERIFICATION_BUCKET | typeof ROOM_PHOTO_BUCKET | typeof GUARANTEE_BUCKET, string[]>;
 
 // ===================== RE-AUTHENTICATION =====================
 
@@ -108,9 +109,11 @@ async function collectUserFiles(userId: string): Promise<UserFiles> {
   if (roomRows.error) throw roomRows.error;
 
   const rooms = (roomRows.data ?? []) as Array<{ id: number; stanze_foto: Array<{ url: string | null }> | null }>;
-  const [profileFiles, verificationFiles, ...roomFolders] = await Promise.all([
+  const [profileFiles, verificationFiles, guaranteeFiles, ...roomFolders] = await Promise.all([
     listFiles(PROFILE_PHOTO_BUCKET, userId, FOLDER_DEPTH.profile),
     listFiles(VERIFICATION_BUCKET, userId, FOLDER_DEPTH.verification),
+    // Parents' income documents (guarantee pre-approval, migration 024).
+    listFiles(GUARANTEE_BUCKET, userId, FOLDER_DEPTH.guarantee),
     ...rooms.map((room) => listFiles(ROOM_PHOTO_BUCKET, String(room.id), FOLDER_DEPTH.room)),
   ]);
 
@@ -123,6 +126,7 @@ async function collectUserFiles(userId: string): Promise<UserFiles> {
       ...verificationFiles,
       ...(verificationRows.data ?? []).flatMap((row) => [row.documento_fronte, row.documento_retro, row.video]),
     ]),
+    [GUARANTEE_BUCKET]: unique(guaranteeFiles),
     [ROOM_PHOTO_BUCKET]: unique([
       ...roomFolders.flat(),
       ...rooms.flatMap((room) => (room.stanze_foto ?? []).map((photo) => (photo.url ? getRoomPhotoPath(photo.url) : null))),

@@ -4,6 +4,7 @@ import {
   ListingFeatureGroupsSchema,
   ListingPropertyTypeSchema,
 } from "./room-features";
+import { ListingDepositModeSchema, italianCityName } from "./flow";
 
 // One schema for the listing form, used by BOTH POST /api/listings (create)
 // and PUT /api/owner/listings/:id (edit) (RMY-16). Before, the edit route
@@ -52,7 +53,8 @@ export const ListingInputBody = zod.object({
   price: zod.number().finite().min(LISTING_INPUT_LIMITS.PRICE_MIN_EUR).max(LISTING_INPUT_LIMITS.PRICE_MAX_EUR),
   zone: optionalText(LISTING_INPUT_LIMITS.ZONE_MAX_CHARS),
   address: optionalText(LISTING_INPUT_LIMITS.ADDRESS_MAX_CHARS),
-  city: optionalText(LISTING_INPUT_LIMITS.CITY_MAX_CHARS),
+  // Saved in Italian ("Naples" -> "Napoli") whatever the address picker returned.
+  city: optionalText(LISTING_INPUT_LIMITS.CITY_MAX_CHARS).transform((value) => (value ? italianCityName(value) : value)),
   // Some addresses come back without a postcode: empty is allowed.
   postcode: zod
     .string()
@@ -70,6 +72,8 @@ export const ListingInputBody = zod.object({
   petsAllowed: zod.boolean().optional(),
   smokersAllowed: zod.boolean().optional(),
   features: ListingFeatureGroupsSchema.optional(),
+  /** Deposit only / deposit or guarantee / guarantee only (forced to deposit while the guarantee is not live). */
+  depositMode: ListingDepositModeSchema.optional(),
   /** Number of photos the create form is about to upload (informational). */
   photos: zod.number().int().min(0).optional(),
 });

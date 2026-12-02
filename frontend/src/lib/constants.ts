@@ -35,6 +35,7 @@ export const APP_ROUTES = {
   ADMIN_DASHBOARD: '/admin',
   ADMIN_VERIFICATIONS: '/admin/verifiche',
   ADMIN_REPORTS: '/admin/segnalazioni',
+  ADMIN_DESK: '/admin/roomly',
   WAITLIST: '/waitlist',
   WAITLIST_CONFIRMED: '/waitlist/confirmed',
   ONBOARDING: '/onboarding',

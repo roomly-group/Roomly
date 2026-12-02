@@ -67,6 +67,10 @@ export interface Listing {
   features: ListingFeatureGroups;
   description: string;
   available: boolean;
+  /** Solo cauzione / cauzione o garanzia / solo garanzia. */
+  depositMode?: 'solo_cauzione' | 'cauzione_o_garanzia' | 'solo_garanzia';
+  /** Verifica Roomly: online solo da "verificato" (visibile al proprietario). */
+  verificationStatus?: 'in_verifica' | 'verificato';
   /** Distanza in km dall'università cercata (solo nella ricerca per università). */
   distanceKm?: number;
   /** Posizione approssimata della stanza (3 decimali, circa 100 m), solo nel dettaglio annuncio. */
@@ -97,6 +101,7 @@ export interface ListingInput {
   apartmentLayout?: string | null;
   /** Arredata (`mobili_inclusi`). Se false gli arredi vengono svuotati. */
   furnished?: boolean;
+  depositMode?: 'solo_cauzione' | 'cauzione_o_garanzia' | 'solo_garanzia';
   petsAllowed?: boolean;
   smokersAllowed?: boolean;
   /** Caratteristiche per gruppo, con il nome della colonna di `stanze` come chiave. */
@@ -169,4 +174,6 @@ zone?: string;
  */
 maxPrice?: number;
 furnished?: boolean;
+/** Solo stanze senza cauzione (garanzia), per studenti pre-approvati. */
+noDeposit?: boolean;
 };

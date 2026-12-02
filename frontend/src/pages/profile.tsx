@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { GuaranteeCard } from '@/components/guarantee-card';
 import { Link, useLocation } from 'wouter';
 import { BadgeCheck, Camera, Clock, Database, Download, Loader2, Lock, Settings, ShieldCheck, SlidersHorizontal, Trash2 } from 'lucide-react';
 import {
@@ -618,6 +619,7 @@ export function ProfilePage({ owner = false }: { owner?: boolean }) {
             </section>
 
             {!owner && details ? <PreferencesSection data={details} onSaved={setDetails} /> : null}
+            {!owner && <GuaranteeCard />}
 
             <LanguageSetting />
 

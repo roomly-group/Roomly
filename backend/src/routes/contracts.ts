@@ -1,6 +1,6 @@
 import { Router, type IRouter, type NextFunction, type Request, type Response } from "express";
 import { z } from "zod";
-import { requireAuth, type AuthenticatedRequest } from "../middleware/auth.js";
+import { requireAdmin, requireAuth, type AuthenticatedRequest } from "../middleware/auth.js";
 import { chatReadLimiter, messageLimiter } from "../middleware/rateLimit.js";
 import { supabaseAdmin } from "../lib/supabase-admin.js";
 import { releaseRoom } from "../lib/rooms.js";
@@ -22,7 +22,17 @@ import {
   type StudentContractStage,
   type StudentJourneyItem,
 } from "@workspace/api-zod";
+import {
+  AdminContractsResponse,
+  FLOW_ROUTE_PATHS,
+  coverageOptionsFor,
+  type CoverageChoice,
+  type ListingDepositMode,
+} from "@workspace/api-zod";
 import { errorForLog, logger } from "../lib/logger.js";
+import { CONTRACT_SYSTEM_MESSAGES, postSystemMessage } from "../lib/chat-system.js";
+import { guaranteeApproved } from "../lib/guarantee.js";
+import { stripeEnabled, transferToOwner } from "../lib/stripe.js";
 
 // ===================== CONFIGURATION =====================
 
@@ -40,6 +50,8 @@ const OWNER_FALLBACK_NAME = "Proprietario" as const;
 const SIGNED_CONTRACT_STATUSES: readonly ContractStatus[] = ["firmato", "registrato"];
 /** Order of the student's open rentals: the most advanced one is shown first. */
 const STAGE_PRIORITY: Record<StudentContractStage, number> = { stay: 0, move_in: 1, sign: 2, request: 3 };
+/** Most rows on each list of Roomly's contract desk. */
+const ADMIN_LIST_LIMIT = 500 as const;
 
 const router: IRouter = Router();
 
@@ -342,50 +354,49 @@ router.get(API_ROUTE_PATHS.OWNER_CONTRACTS_EXPORT, requireAuth, requireOwnerAcco
 });
 
 /**
- * POST /api/owner/contracts
- * Creates a draft contract from one of the owner's accepted requests.
+ * POST /api/admin/contracts
+ * Roomly prepares the contract from an accepted request once the student
+ * chose deposit or guarantee ("Contratto preparato da Roomly").
  */
-router.post(API_ROUTE_PATHS.OWNER_CONTRACTS, requireAuth, requireOwnerAccount, messageLimiter, async (req, res) => {
-  const { userId } = req as AuthenticatedRequest;
+router.post(FLOW_ROUTE_PATHS.ADMIN_CONTRACT_CREATE, requireAuth, requireAdmin, messageLimiter, async (req, res) => {
   const body = CreateOwnerContractBody.safeParse(req.body);
   if (!body.success) return res.status(400).json({ error: "Invalid contract data" });
 
   try {
     const { data: conversation, error: conversationError } = await supabaseAdmin
       .from("conversazioni")
-      .select("id, stanza_id, studente_id, stato_richiesta, stanza:stanza_id(proprietario_id)")
+      .select("id, stanza_id, studente_id, stato_richiesta, copertura, stanza:stanza_id(proprietario_id)")
       .eq("id", body.data.conversationId)
       .maybeSingle();
     if (conversationError) throw conversationError;
-    const owned = conversation as unknown as {
+    const request = conversation as unknown as {
       id: number;
       stanza_id: number;
-      studente_id: string;
+      studente_id: string | null;
       stato_richiesta: string;
+      copertura: CoverageChoice | null;
       stanza: { proprietario_id: string } | null;
     } | null;
-    if (!owned || owned.stanza?.proprietario_id !== userId) {
-      return res.status(404).json({ error: "Request not found" });
-    }
-    if (owned.stato_richiesta !== "accettata") {
-      return res.status(409).json({ error: "Request is not accepted" });
-    }
+    if (!request?.stanza || !request.studente_id) return res.status(404).json({ error: "Request not found" });
+    if (request.stato_richiesta !== "accettata") return res.status(409).json({ error: "Request is not accepted" });
+    if (!request.copertura) return res.status(409).json({ error: "The student has not chosen deposit or guarantee yet" });
     // One running rental per student: no new contract while another is active.
-    if (await studentHasActiveContract(owned.studente_id)) {
+    if (await studentHasActiveContract(request.studente_id)) {
       return res.status(409).json({ error: ACTIVE_CONTRACT_ERROR });
     }
 
     const { data, error } = await supabaseAdmin
       .from("contratti")
       .insert({
-        stanza_id: owned.stanza_id,
-        proprietario_id: userId,
-        studente_id: owned.studente_id,
-        conversazione_id: owned.id,
+        stanza_id: request.stanza_id,
+        proprietario_id: request.stanza.proprietario_id,
+        studente_id: request.studente_id,
+        conversazione_id: request.id,
         data_inizio: body.data.startDate,
         data_fine: body.data.endDate,
         canone_mensile: body.data.monthlyRent,
-        deposito: body.data.deposit ?? null,
+        // With the guarantee there is no deposit.
+        deposito: request.copertura === "garanzia" ? null : body.data.deposit ?? null,
       })
       .select("id")
       .single();
@@ -396,6 +407,7 @@ router.post(API_ROUTE_PATHS.OWNER_CONTRACTS, requireAuth, requireOwnerAccount, m
       }
       throw error;
     }
+    await postSystemMessage(request.id, null, CONTRACT_SYSTEM_MESSAGES.prepared);
     return res.status(201).json({ id: data.id });
   } catch (error) {
     return serverError(res, "Error creating contract:", error);
@@ -403,9 +415,10 @@ router.post(API_ROUTE_PATHS.OWNER_CONTRACTS, requireAuth, requireOwnerAccount, m
 });
 
 /**
- * POST /api/owner/contracts/:id/status
- * Moves a contract to its next step. Each action only applies from the
- * statuses listed in TRANSITIONS; anything else is a 409.
+ * POST /api/admin/contracts/:id/status
+ * Roomly moves a contract to its next step (sent for signature, signed,
+ * registered with the Agenzia delle Entrate, ended, cancelled). Each action
+ * only applies from the statuses listed in TRANSITIONS; anything else is a 409.
  */
 const TRANSITIONS: Record<z.infer<typeof UpdateOwnerContractStatusBody>["action"], { from: ContractStatus[]; to: ContractStatus }> = {
   send_for_signature: { from: ["bozza"], to: "in_attesa_firma" },
@@ -415,8 +428,14 @@ const TRANSITIONS: Record<z.infer<typeof UpdateOwnerContractStatusBody>["action"
   cancel: { from: ["bozza", "in_attesa_firma"], to: "annullato" },
 };
 
-router.post(API_ROUTE_PATHS.OWNER_CONTRACT_STATUS, requireAuth, requireOwnerAccount, messageLimiter, async (req, res) => {
-  const { userId } = req as AuthenticatedRequest;
+/** System message posted in the chat for each step, so both people see it. */
+const TRANSITION_MESSAGES: Partial<Record<keyof typeof TRANSITIONS, string>> = {
+  send_for_signature: CONTRACT_SYSTEM_MESSAGES.toSign,
+  mark_signed: CONTRACT_SYSTEM_MESSAGES.signed,
+  mark_registered: CONTRACT_SYSTEM_MESSAGES.registered,
+};
+
+router.post(FLOW_ROUTE_PATHS.ADMIN_CONTRACT_STATUS, requireAuth, requireAdmin, messageLimiter, async (req, res) => {
   const id = IdParam.safeParse(req.params.id);
   const body = UpdateOwnerContractStatusBody.safeParse(req.body);
   if (!id.success || !body.success) return res.status(400).json({ error: "Invalid request" });
@@ -441,25 +460,22 @@ router.post(API_ROUTE_PATHS.OWNER_CONTRACT_STATUS, requireAuth, requireOwnerAcco
   if (action === "mark_ended") update.concluso_il = date!;
 
   try {
+    const { data: contract, error: contractError } = await supabaseAdmin
+      .from("contratti")
+      .select("studente_id, proprietario_id, conversazione_id")
+      .eq("id", id.data)
+      .maybeSingle();
+    if (contractError) throw contractError;
+    if (!contract) return res.status(404).json({ error: "Contract not found" });
     // Signing makes the contract active: the student must not have another one running.
-    if (action === "mark_signed") {
-      const { data: contract, error: contractError } = await supabaseAdmin
-        .from("contratti")
-        .select("studente_id")
-        .eq("id", id.data)
-        .eq("proprietario_id", userId)
-        .maybeSingle();
-      if (contractError) throw contractError;
-      if (contract && (await studentHasActiveContract(contract.studente_id, id.data))) {
-        return res.status(409).json({ error: ACTIVE_CONTRACT_ERROR });
-      }
+    if (action === "mark_signed" && (await studentHasActiveContract(contract.studente_id, id.data))) {
+      return res.status(409).json({ error: ACTIVE_CONTRACT_ERROR });
     }
 
     const { data, error } = await supabaseAdmin
       .from("contratti")
       .update(update)
       .eq("id", id.data)
-      .eq("proprietario_id", userId)
       .in("stato", transition.from)
       .select("id, stanza_id");
     if (error) throw error;
@@ -468,14 +484,175 @@ router.post(API_ROUTE_PATHS.OWNER_CONTRACT_STATUS, requireAuth, requireOwnerAcco
     // An ended contract frees the room, so it can be rented again and the
     // student can accept another room. RM006 = the room was already freed.
     if (action === "mark_ended") {
-      const releaseError = await releaseRoom(data[0].stanza_id, userId);
+      const releaseError = await releaseRoom(data[0].stanza_id, contract.proprietario_id);
       if (releaseError && releaseError.code !== "RM006") {
         logger.error({ error: errorForLog(releaseError) }, "Contract ended but the room could not be freed");
       }
     }
+    const message = TRANSITION_MESSAGES[action];
+    if (message && contract.conversazione_id != null) await postSystemMessage(contract.conversazione_id, null, message);
     return res.json({ success: true });
   } catch (error) {
     return serverError(res, "Error updating contract:", error);
+  }
+});
+
+/**
+ * POST /api/admin/contracts/:id/move-in
+ * Roomly confirms the student moved in: the first month, held since the
+ * signature, goes to the owner minus €60/€99.
+ */
+router.post(FLOW_ROUTE_PATHS.ADMIN_CONTRACT_MOVE_IN, requireAuth, requireAdmin, messageLimiter, async (req, res) => {
+  const id = IdParam.safeParse(req.params.id);
+  if (!id.success) return res.status(400).json({ error: "Invalid request" });
+  try {
+    const { data: contract, error } = await supabaseAdmin
+      .from("contratti")
+      .select("id, stato, conversazione_id, ingresso_confermato_il, proprietario:proprietario_id(stripe_account_id)")
+      .eq("id", id.data)
+      .maybeSingle();
+    if (error) throw error;
+    const row = contract as unknown as {
+      id: number;
+      stato: ContractStatus;
+      conversazione_id: number | null;
+      ingresso_confermato_il: string | null;
+      proprietario: { stripe_account_id: string | null } | null;
+    } | null;
+    if (!row) return res.status(404).json({ error: "Contract not found" });
+    if (!SIGNED_CONTRACT_STATUSES.includes(row.stato)) return res.status(409).json({ error: "Contract is not signed" });
+    if (row.ingresso_confermato_il) return res.status(409).json({ error: "Move-in already confirmed" });
+
+    const { data: payment, error: paymentError } = await supabaseAdmin
+      .from("pagamenti")
+      .select("id, canone, trattenuta_proprietario, stato, stripe_payment_intent_id")
+      .eq("contratto_id", row.id)
+      .eq("tipo", "firma")
+      .neq("stato", "annullato")
+      .maybeSingle();
+    if (paymentError) throw paymentError;
+    if (!payment || payment.stato !== "pagato") return res.status(409).json({ error: "The signing payment is not paid" });
+    const ownerAccount = row.proprietario?.stripe_account_id;
+    if (!ownerAccount) return res.status(409).json({ error: "The owner has not set up payouts yet" });
+    if (!payment.stripe_payment_intent_id) return res.status(409).json({ error: "Payment has no Stripe reference" });
+
+    const transfer = await transferToOwner({
+      amountEuro: Number(payment.canone) - Number(payment.trattenuta_proprietario),
+      destinationAccount: ownerAccount,
+      paymentIntentId: payment.stripe_payment_intent_id,
+      transferGroup: `contratto_${row.id}`,
+      idempotencyKey: `first-month-${payment.id}`,
+    });
+    const now = new Date().toISOString();
+    const [paymentUpdate, contractUpdate] = await Promise.all([
+      supabaseAdmin
+        .from("pagamenti")
+        .update({ stato: "trasferito", stripe_transfer_id: transfer.id, trasferito_at: now, updated_at: now })
+        .eq("id", payment.id),
+      supabaseAdmin.from("contratti").update({ ingresso_confermato_il: todayIso(), updated_at: now }).eq("id", row.id),
+    ]);
+    if (paymentUpdate.error) throw paymentUpdate.error;
+    if (contractUpdate.error) throw contractUpdate.error;
+    if (row.conversazione_id != null) await postSystemMessage(row.conversazione_id, null, CONTRACT_SYSTEM_MESSAGES.movedIn);
+    return res.json({ success: true });
+  } catch (error) {
+    return serverError(res, "Error confirming move-in:", error);
+  }
+});
+
+/**
+ * GET /api/admin/contracts
+ * Roomly's desk: accepted requests waiting for a contract and every live contract.
+ */
+router.get(FLOW_ROUTE_PATHS.ADMIN_CONTRACTS, requireAuth, requireAdmin, async (_req, res) => {
+  try {
+    const [requestsResult, contractsResult, paymentsResult] = await Promise.all([
+      supabaseAdmin
+        .from("conversazioni")
+        .select(`
+          id, copertura,
+          stanza:stanza_id(titolo, indirizzo, citta, prezzo, disponibile_da, disponibile_a, proprietario:proprietario_id(nome_utente, nome, cognome)),
+          studente:studente_id(nome_utente, nome, cognome)
+        `)
+        .eq("stato_richiesta", "accettata")
+        .order("deciso_at", { ascending: false })
+        .limit(ADMIN_LIST_LIMIT),
+      supabaseAdmin
+        .from("contratti")
+        .select(`
+          id, conversazione_id, stato, data_inizio, data_fine, canone_mensile, ingresso_confermato_il,
+          stanza:stanza_id(titolo),
+          studente:studente_id(nome_utente, nome, cognome),
+          proprietario:proprietario_id(nome_utente, nome, cognome)
+        `)
+        .in("stato", ["bozza", "in_attesa_firma", "firmato", "registrato"])
+        .order("data_inizio", { ascending: true })
+        .limit(ADMIN_LIST_LIMIT),
+      supabaseAdmin.from("pagamenti").select("contratto_id").eq("tipo", "firma").in("stato", ["pagato", "trasferito"]),
+    ]);
+    if (requestsResult.error) throw requestsResult.error;
+    if (contractsResult.error) throw contractsResult.error;
+    if (paymentsResult.error) throw paymentsResult.error;
+
+    type AdminContractRow = {
+      id: number;
+      conversazione_id: number | null;
+      stato: ContractStatus;
+      data_inizio: string;
+      data_fine: string;
+      canone_mensile: number | string;
+      ingresso_confermato_il: string | null;
+      stanza: RoomRow;
+      studente: PersonRow;
+      proprietario: PersonRow;
+    };
+    type AdminRequestRow = {
+      id: number;
+      copertura: CoverageChoice | null;
+      stanza: (RoomRow & {
+        prezzo?: number | string | null;
+        disponibile_da?: string | null;
+        disponibile_a?: string | null;
+        proprietario?: PersonRow;
+      }) | null;
+      studente: PersonRow;
+    };
+    const contracts = (contractsResult.data ?? []) as unknown as AdminContractRow[];
+    const withContract = new Set(contracts.map((row) => row.conversazione_id));
+    const paid = new Set((paymentsResult.data ?? []).map((row) => row.contratto_id as number));
+
+    return res.json(
+      AdminContractsResponse.parse({
+        requests: ((requestsResult.data ?? []) as unknown as AdminRequestRow[])
+          .filter((row) => !withContract.has(row.id))
+          .map((row) => ({
+            conversationId: row.id,
+            roomTitle: row.stanza?.titolo ?? "",
+            roomAddress: roomAddress(row.stanza),
+            studentName: displayName(row.studente),
+            ownerName: displayName(row.stanza?.proprietario, OWNER_FALLBACK_NAME),
+            coverage: row.copertura,
+            suggestedMonthlyRent: Number(row.stanza?.prezzo ?? 0),
+            suggestedStartDate: row.stanza?.disponibile_da ?? null,
+            suggestedEndDate: row.stanza?.disponibile_a ?? null,
+          })),
+        contracts: contracts.map((row) => ({
+          id: row.id,
+          status: row.stato,
+          roomTitle: row.stanza?.titolo ?? "",
+          studentName: displayName(row.studente),
+          ownerName: displayName(row.proprietario, OWNER_FALLBACK_NAME),
+          startDate: row.data_inizio,
+          endDate: row.data_fine,
+          monthlyRent: Number(row.canone_mensile),
+          signingPaid: paid.has(row.id),
+          movedInOn: row.ingresso_confermato_il,
+        })),
+        paymentsEnabled: stripeEnabled(),
+      }),
+    );
+  } catch (error) {
+    return serverError(res, "Error listing admin contracts:", error);
   }
 });
 
@@ -494,7 +671,8 @@ type StudentContractRow = {
   firmato_il: string | null;
   registrato_il: string | null;
   concluso_il: string | null;
-  stanza?: RoomRow;
+  ingresso_confermato_il: string | null;
+  stanza?: RoomRow & { garanzia_modalita?: ListingDepositMode | null };
   proprietario?: PersonRow;
 };
 
@@ -503,7 +681,8 @@ type StudentRequestRow = {
   stato_richiesta: (typeof STUDENT_OPEN_REQUEST_STATUSES)[number];
   created_at: string;
   deciso_at: string | null;
-  stanza?: (RoomRow & { proprietario_id?: string | null; proprietario?: PersonRow }) | null;
+  copertura: CoverageChoice | null;
+  stanza?: (RoomRow & { proprietario_id?: string | null; proprietario?: PersonRow; garanzia_modalita?: ListingDepositMode | null }) | null;
 };
 
 // Only what the student needs: no registration details (owner bookkeeping),
@@ -521,7 +700,8 @@ const STUDENT_CONTRACT_SELECT = `
   firmato_il,
   registrato_il,
   concluso_il,
-  stanza:stanza_id(titolo, indirizzo, citta),
+  ingresso_confermato_il,
+  stanza:stanza_id(titolo, indirizzo, citta, garanzia_modalita),
   proprietario:proprietario_id(nome_utente, nome, cognome, foto_profilo)
 `;
 
@@ -530,7 +710,8 @@ const STUDENT_REQUEST_SELECT = `
   stato_richiesta,
   created_at,
   deciso_at,
-  stanza:stanza_id(titolo, indirizzo, citta, proprietario_id, proprietario:proprietario_id(nome_utente, nome, cognome, foto_profilo))
+  copertura,
+  stanza:stanza_id(titolo, indirizzo, citta, garanzia_modalita, proprietario_id, proprietario:proprietario_id(nome_utente, nome, cognome, foto_profilo))
 `;
 
 /** Signed and over: ended by the owner, or past its end date. */
@@ -589,8 +770,21 @@ router.get(API_ROUTE_PATHS.ME_CONTRACT, requireAuth, chatReadLimiter, async (req
     const ownerIds = new Set<string>();
     for (const row of contracts) ownerIds.add(row.proprietario_id);
     for (const row of requests) if (row.stanza?.proprietario_id) ownerIds.add(row.stanza.proprietario_id);
-    const verifiedEntries = await Promise.all([...ownerIds].map(async (id) => [id, await isUserVerified(id)] as const));
+    const [verifiedEntries, preApproved, paymentsResult] = await Promise.all([
+      Promise.all([...ownerIds].map(async (id) => [id, await isUserVerified(id)] as const)),
+      guaranteeApproved(userId),
+      contracts.length
+        ? supabaseAdmin
+            .from("pagamenti")
+            .select("contratto_id")
+            .eq("tipo", "firma")
+            .in("stato", ["pagato", "trasferito"])
+            .in("contratto_id", contracts.map((row) => row.id))
+        : Promise.resolve({ data: [], error: null }),
+    ]);
+    if (paymentsResult.error) throw paymentsResult.error;
     const verified = new Map(verifiedEntries);
+    const signingPaid = new Set((paymentsResult.data ?? []).map((row) => row.contratto_id as number));
 
     // Owner photos: foto_profilo is a path in the private bucket, so it is
     // turned into a short-lived signed URL (ONE storage request for all of
@@ -619,6 +813,8 @@ router.get(API_ROUTE_PATHS.ME_CONTRACT, requireAuth, chatReadLimiter, async (req
           ownerName: displayName(row.proprietario, OWNER_FALLBACK_NAME),
           ownerPhotoUrl: ownerPhotoUrl(row.proprietario?.foto_profilo),
           ownerVerified: verified.get(row.proprietario_id) ?? false,
+          coverage: request?.copertura ?? null,
+          coverageOptions: coverageOptionsFor(row.stanza?.garanzia_modalita, preApproved),
           contract: {
             id: row.id,
             status: row.stato,
@@ -631,6 +827,8 @@ router.get(API_ROUTE_PATHS.ME_CONTRACT, requireAuth, chatReadLimiter, async (req
             signatureRequestedAt: row.firma_richiesta_at,
             signedOn: row.firmato_il,
             registeredOn: row.registrato_il,
+            signingPaid: signingPaid.has(row.id),
+            movedInOn: row.ingresso_confermato_il,
           },
         };
       });
@@ -649,6 +847,8 @@ router.get(API_ROUTE_PATHS.ME_CONTRACT, requireAuth, chatReadLimiter, async (req
         ownerName: displayName(row.stanza?.proprietario, OWNER_FALLBACK_NAME),
         ownerPhotoUrl: ownerPhotoUrl(row.stanza?.proprietario?.foto_profilo),
         ownerVerified: row.stanza?.proprietario_id ? verified.get(row.stanza.proprietario_id) ?? false : false,
+        coverage: row.copertura,
+        coverageOptions: coverageOptionsFor(row.stanza?.garanzia_modalita, preApproved),
         contract: null,
       }));
 
@@ -670,7 +870,7 @@ router.get(API_ROUTE_PATHS.ME_CONTRACT, requireAuth, chatReadLimiter, async (req
         endedOn: row.concluso_il,
       }));
 
-    return res.json(StudentContractOverviewResponse.parse({ journeys, pastContracts, today }));
+    return res.json(StudentContractOverviewResponse.parse({ journeys, pastContracts, paymentsEnabled: stripeEnabled(), today }));
   } catch (error) {
     return serverError(res, "Error loading the student's contract:", error);
   }

@@ -15,6 +15,8 @@ import { CategoryStrip } from '@/components/shared/category-strip';
 import { FiltersSheet, type FilterFlags } from '@/components/shared/filters-sheet';
 import { LISTING_GRID_CLASS, SEARCH_RADIUS_KM } from '@/lib/constants';
 import { cn } from '@/lib/utils';
+import { GUARANTEE_ENABLED, offersNoDeposit } from '@workspace/api-zod';
+import { useMyGuarantee } from '@/hooks/use-flow';
 
 // ===================== CONFIGURATION =====================
 
@@ -61,6 +63,10 @@ export function SearchPage() {
   const format = useFormat();
   const { params, update } = useBrowseParams();
   const [filtersOpen, setFiltersOpen] = useState(false);
+  // «Senza cauzione»: only for students pre-approved for the Roomly guarantee.
+  const guarantee = useMyGuarantee(GUARANTEE_ENABLED);
+  const canFilterNoDeposit = GUARANTEE_ENABLED && guarantee.data?.status === 'approvata';
+  const [noDeposit, setNoDeposit] = useState(false);
 
   const request = useMemo(
     () => ({
@@ -89,7 +95,13 @@ export function SearchPage() {
     [params.furnished, params.bills, params.pets, params.smokers, params.features.join(',')],
   );
   const activeFilterCount = BROWSE_FLAG_KEYS.filter((key) => flags[key]).length + flags.features.length;
-  const results = useMemo(() => (data ?? []).filter((listing) => matches(listing, params.type, flags)), [data, params.type, flags]);
+  const results = useMemo(
+    () =>
+      (data ?? []).filter(
+        (listing) => matches(listing, params.type, flags) && (!noDeposit || !canFilterNoDeposit || offersNoDeposit(listing.depositMode)),
+      ),
+    [data, params.type, flags, noDeposit, canFilterNoDeposit],
+  );
   const countFor = useCallback(
     (draft: FilterFlags) => (data ?? []).filter((listing) => matches(listing, params.type, draft)).length,
     [data, params.type],
@@ -158,6 +170,20 @@ export function SearchPage() {
             onOpenFilters={() => setFiltersOpen(true)}
           />
         </div>
+        {canFilterNoDeposit && (
+          <button
+            type="button"
+            aria-pressed={noDeposit}
+            onClick={() => setNoDeposit((value) => !value)}
+            className={cn(
+              'mt-3 inline-flex min-h-11 items-center rounded-full border px-4 text-sm font-black transition-colors',
+              noDeposit ? 'border-pine bg-pine text-mint-mist' : 'border-line bg-paper text-pine hover:border-shutter',
+            )}
+            data-testid="button-filter-no-deposit"
+          >
+            {t('flow.filterNoDeposit')}
+          </button>
+        )}
 
         <div className="mt-8">
           {isLoading || waitingForMore ? (

@@ -13,4 +13,6 @@ zone?: string;
  */
 maxPrice?: number;
 furnished?: boolean;
+/** Solo stanze senza cauzione (garanzia), per studenti pre-approvati. */
+noDeposit?: boolean;
 };

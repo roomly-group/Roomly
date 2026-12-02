@@ -41,6 +41,10 @@ import {
   listingFeaturesToRoomColumns,
   roomColumnsToListingFeatures,
   type RoomFeatureColumns,
+  GUARANTEE_ENABLED,
+  effectiveDepositMode,
+  type ListingDepositMode,
+  type ListingVerificationStatus,
 } from "@workspace/api-zod";
 import { errorForLog, logger } from "../lib/logger.js";
 
@@ -83,6 +87,8 @@ type RoomRow = {
   universita_id?: string | number | null;
   latitudine?: number | null;
   longitudine?: number | null;
+  garanzia_modalita?: ListingDepositMode | null;
+  verifica_stato?: ListingVerificationStatus | null;
   stanze_foto?: Array<{ url?: string | null; copertina?: boolean | null; ordine?: number | null }> | null;
   universita?: { nome?: string | null; latitudine?: number | null; longitudine?: number | null } | null;
   utenti?: { nome_utente?: string | null; nome?: string | null; cognome?: string | null; foto_profilo?: string | null } | null;
@@ -148,6 +154,8 @@ const mapRoomRowToListing = async (
     wifi: hasWifiIncluded(listingFeatures.features),
     description: row.descrizione ?? "",
     available: Boolean(row.attiva) && row.stato === "disponibile",
+    depositMode: effectiveDepositMode(row.garanzia_modalita),
+    ...(row.verifica_stato ? { verificationStatus: row.verifica_stato } : {}),
     ...(distanceKm !== undefined ? { distanceKm } : {}),
   };
 };
@@ -164,6 +172,8 @@ const ROOM_SELECT = `
   attiva,
   stato,
   ${ROOM_FEATURE_COLUMNS},
+        garanzia_modalita,
+        verifica_stato,
   universita_id,
   proprietario_id,
   latitudine,
@@ -227,11 +237,17 @@ router.get(API_ROUTE_PATHS.LISTINGS, requireAuth, requireAppAccess, async (req: 
     // dopo la mappatura. Si confronta la stringa grezza perché z.coerce.boolean()
     // trasforma anche "false" in true.
     const furnishedOnly = String(req.query.furnished) === "true";
+    // "Senza cauzione": rooms that accept the guarantee (only once the guarantee is live).
+    if (GUARANTEE_ENABLED && String(req.query.noDeposit) === "true") {
+      dbQuery = dbQuery.neq("garanzia_modalita", "solo_cauzione");
+    }
 
     // RMY-13: bounded, deterministic scan (newest first) instead of reading every room.
     dbQuery = dbQuery
       .eq("attiva", true)
       .eq("stato", "disponibile")
+      // Online only after Roomly's "visita di verifica".
+      .eq("verifica_stato", "verificato")
       .order("created_at", { ascending: false })
       .range(0, LISTINGS_SCAN_LIMIT - 1);
 
@@ -334,6 +350,8 @@ router.get(API_ROUTE_PATHS.LISTING_BY_ID, requireAuth, requireAppAccess, async (
         attiva,
         stato,
         ${ROOM_FEATURE_COLUMNS},
+        garanzia_modalita,
+        verifica_stato,
         universita_id,
         proprietario_id,
         latitudine,
@@ -355,7 +373,8 @@ router.get(API_ROUTE_PATHS.LISTING_BY_ID, requireAuth, requireAppAccess, async (
       throw error;
     }
 
-    if (!data) {
+    // Until Roomly's «visita di verifica», only the owner can open the listing.
+    if (!data || (data.verifica_stato !== "verificato" && data.proprietario_id !== (req as typeof req & { userId: string }).userId)) {
       return res.status(404).json({ error: "Listing not found" });
     }
 
@@ -485,6 +504,9 @@ router.post(API_ROUTE_PATHS.LISTINGS, requireAuth, async (req: Request, res: Res
       universita_id: universitaId,
       proprietario_id: authedReq.userId,
       ...featureColumns,
+      garanzia_modalita: effectiveDepositMode(input.depositMode),
+      // Not public until Roomly's "visita di verifica" (admin marks it verificato).
+      verifica_stato: "in_verifica",
       attiva: true,
       stato: "disponibile",
     };
@@ -749,6 +771,8 @@ router.get(API_ROUTE_PATHS.OWNER_LISTINGS, requireAuth, async (req: Request, res
         attiva,
         stato,
         ${ROOM_FEATURE_COLUMNS},
+        garanzia_modalita,
+        verifica_stato,
         universita_id,
         proprietario_id,
         universita:universita_id(nome),
@@ -796,6 +820,8 @@ router.get(API_ROUTE_PATHS.OWNER_LISTING_BY_ID, requireAuth, async (req: Request
         latitudine,
         longitudine,
         ${ROOM_FEATURE_COLUMNS},
+        garanzia_modalita,
+        verifica_stato,
         stanze_foto(id, url, copertina, ordine)
       `)
       .eq("id", id)
@@ -828,6 +854,8 @@ router.get(API_ROUTE_PATHS.OWNER_LISTING_BY_ID, requireAuth, async (req: Request
       latitude: data.latitudine ?? 0,
       longitude: data.longitudine ?? 0,
       ...listingFeatures,
+      depositMode: effectiveDepositMode(data.garanzia_modalita as ListingDepositMode | null),
+      verificationStatus: data.verifica_stato,
       photos: await Promise.all(
         [...(data.stanze_foto ?? [])]
           .sort((left, right) => (left.ordine ?? 0) - (right.ordine ?? 0))
@@ -938,12 +966,15 @@ router.put(API_ROUTE_PATHS.OWNER_LISTING_BY_ID, requireAuth, async (req: Request
       postcode,
       latitude,
       longitude,
+      depositMode,
     } = parsed.data;
 
     // Load current row to verify ownership and get the current feature columns
     const { data: currentRow, error: fetchError } = await supabaseAdmin
       .from("stanze")
-      .select(`id, ${ROOM_FEATURE_COLUMNS}, indirizzo, citta, cap, latitudine, longitudine`)
+      .select(`id, ${ROOM_FEATURE_COLUMNS},
+        garanzia_modalita,
+        verifica_stato, indirizzo, citta, cap, latitudine, longitudine`)
       .eq("id", id)
       .eq("proprietario_id", authedReq.userId)
       .single();
@@ -982,6 +1013,7 @@ router.put(API_ROUTE_PATHS.OWNER_LISTING_BY_ID, requireAuth, async (req: Request
       descrizione: description,
       prezzo: price,
       ...featureColumns,
+      ...(depositMode !== undefined ? { garanzia_modalita: effectiveDepositMode(depositMode) } : {}),
       updated_at: new Date().toISOString(),
     };
 
@@ -1003,6 +1035,9 @@ router.put(API_ROUTE_PATHS.OWNER_LISTING_BY_ID, requireAuth, async (req: Request
         updateData.cap = postcode ?? null;
         updateData.latitudine = latitude;
         updateData.longitudine = longitude;
+        // Roomly checked the old address: the new one needs a new "visita di verifica".
+        updateData.verifica_stato = "in_verifica";
+        updateData.verificato_at = null;
 
         // Find nearest university (same logic as POST route)
         const { data: universities, error: uniError } = await supabaseAdmin

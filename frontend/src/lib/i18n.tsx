@@ -6,6 +6,7 @@ import { safetyTranslations } from './i18n-safety';
 import { chatTranslations } from './i18n-chat';
 import { passwordResetTranslations } from './i18n-password-reset';
 import { studentContractTranslations } from './i18n-student-contract';
+import { flowTranslations } from './i18n-flow';
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { getAuthSession } from '@/lib/auth-session';
 import { patchAccount, useAccount } from '@/lib/account-cache';
@@ -79,6 +80,7 @@ export const translations = {
     ...chatTranslations.en,
     ...passwordResetTranslations.en,
     ...studentContractTranslations.en,
+    ...flowTranslations.en,
     'nav.findRoom': 'Find a room',
     'nav.messages': 'Messages',
     'nav.myProfile': 'My profile',
@@ -921,6 +923,7 @@ export const translations = {
     ...chatTranslations.it,
     ...passwordResetTranslations.it,
     ...studentContractTranslations.it,
+    ...flowTranslations.it,
     'nav.findRoom': 'Trova una stanza',
     'nav.messages': 'Messaggi',
     'nav.myProfile': 'Il mio profilo',
@@ -1758,6 +1761,7 @@ export const translations = {
     ...chatTranslations.es,
     ...passwordResetTranslations.es,
     ...studentContractTranslations.es,
+    ...flowTranslations.es,
     'nav.findRoom': 'Encontrar una habitación',
     'nav.messages': 'Mensajes',
     'nav.myProfile': 'Mi perfil',
@@ -2434,6 +2438,7 @@ export const translations = {
     ...chatTranslations.fr,
     ...passwordResetTranslations.fr,
     ...studentContractTranslations.fr,
+    ...flowTranslations.fr,
     'nav.findRoom': 'Trouver une chambre',
     'nav.messages': 'Messages',
     'nav.myProfile': 'Mon profil',
@@ -3109,6 +3114,7 @@ export const translations = {
     ...chatTranslations.de,
     ...passwordResetTranslations.de,
     ...studentContractTranslations.de,
+    ...flowTranslations.de,
     'nav.findRoom': 'Zimmer finden',
     'nav.messages': 'Nachrichten',
     'nav.myProfile': 'Mein Profil',
@@ -3784,6 +3790,7 @@ export const translations = {
     ...chatTranslations.pt,
     ...passwordResetTranslations.pt,
     ...studentContractTranslations.pt,
+    ...flowTranslations.pt,
     'nav.findRoom': 'Encontrar um quarto',
     'nav.messages': 'Mensagens',
     'nav.myProfile': 'Meu perfil',

@@ -6,7 +6,6 @@ import {
 } from "@geoapify/react-geocoder-autocomplete";
 import type { SupportedLanguage } from "@geoapify/geocoder-autocomplete";
 import { useLanguage } from "@/lib/i18n";
-import { SUPPORTED_LANGUAGE_CODES } from "@workspace/api-zod";
 
 // ===================== CONFIGURATION =====================
 
@@ -71,17 +70,16 @@ export default function AddressAutocomplete({ onPlaceSelect, onClear }: AddressA
     );
   }
 
-  // Every app language (it, en, es, fr, de, pt) is also a Geoapify language.
-  const lang: SupportedLanguage = (SUPPORTED_LANGUAGE_CODES as readonly string[]).includes(language)
-    ? (language as SupportedLanguage)
-    : "en";
+  // Results always in Italian: the address and city are saved on the listing and
+  // shown to everyone, so they must read "Napoli", never "Naples".
+  const lang: SupportedLanguage = "it";
 
   return (
     <div>
       <GeoapifyContext apiKey={apiKey}>
         <GeoapifyGeocoderAutocomplete
-          // key: ricrea il widget quando cambia lingua, così placeholder e risultati si aggiornano
-          key={lang}
+          // key: ricrea il widget quando cambia lingua, così il placeholder si aggiorna
+          key={language}
           placeholder={t("address.placeholder")}
           lang={lang}
           filterByCountryCode={["it"]}

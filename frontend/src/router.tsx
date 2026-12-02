@@ -32,6 +32,7 @@ const AdminVerificationsPage = lazy(() =>
   import('@/pages/admin-verifications').then((m) => ({ default: m.AdminVerificationsPage })),
 );
 const AdminReportsPage = lazy(() => import('@/pages/admin-reports').then((m) => ({ default: m.AdminReportsPage })));
+const AdminDeskPage = lazy(() => import('@/pages/admin-desk').then((m) => ({ default: m.AdminDeskPage })));
 
 /** `?preview` in development shows a page with sample data and no login (pages/onboarding.tsx, pages/verification.tsx). */
 const isDevPreview = () => import.meta.env.DEV && new URLSearchParams(window.location.search).has('preview');
@@ -163,6 +164,11 @@ export function Router() {
               <AdminVerificationsPage />
             </RequireAdmin>
           )}
+        </Route>
+        <Route path={APP_ROUTES.ADMIN_DESK}>
+          <RequireAdmin>
+            <AdminDeskPage />
+          </RequireAdmin>
         </Route>
         <Route path={APP_ROUTES.ADMIN_REPORTS}>
           {isDevPreview() ? (

@@ -26,6 +26,7 @@ import {
   ROOM_PHOTO_MAX_SIZE_BYTES,
 } from '@workspace/api-zod';
 import { useFormat } from '@/hooks/use-format';
+import { DepositModeField, RentCapWarning, VerificationNotice } from '@/components/shared/listing-flow-fields';
 
 // ===================== CONFIGURATION =====================
 
@@ -77,6 +78,7 @@ export function NewListingPage() {
     postcode: '',
     latitude: 0,
     longitude: 0,
+    depositMode: 'solo_cauzione',
   });
 
   const update = <K extends keyof ListingForm>(key: K, value: ListingForm[K] | string) =>
@@ -175,6 +177,7 @@ export function NewListingPage() {
       smokersAllowed: form.smokersAllowed,
       features: form.features,
       photos: selectedPhotos.length,
+      depositMode: form.depositMode,
     };
 
     let listingId = createdListingId;
@@ -227,6 +230,7 @@ export function NewListingPage() {
 
         <form onSubmit={submit} className="grid gap-6 lg:grid-cols-[1fr_300px]">
           <div className="surface rounded-2xl p-5 sm:p-7">
+            <VerificationNotice status="in_verifica" />
             <Field label={t('newListing.titleLabel')} hint={t('newListing.titleHint')}>
               <input
                 value={form.title}
@@ -275,7 +279,10 @@ export function NewListingPage() {
                   {t('newListing.priceTooHigh').replace('{price}', format.price(LISTING_INPUT_LIMITS.PRICE_MAX_EUR))}
                 </span>
               )}
+              <RentCapWarning price={Number(form.price)} city={form.city} />
             </Field>
+
+            <DepositModeField value={form.depositMode ?? 'solo_cauzione'} onChange={(mode) => setForm((current) => ({ ...current, depositMode: mode }))} />
 
             <Field label={t('newListing.detailsLabel')} hint={t('newListing.detailsHint')}>
               <textarea
