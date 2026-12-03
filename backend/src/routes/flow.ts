@@ -710,7 +710,7 @@ router.post(FLOW_ROUTE_PATHS.ME_CONTRACT_PAY, requireAuth, messageLimiter, async
   try {
     const { data, error } = await supabaseAdmin
       .from("contratti")
-      .select("id, stato, canone_mensile, data_fine, ingresso_confermato_il, proprietario:proprietario_id(stripe_account_id)")
+      .select("id, stato, canone_mensile, data_inizio, data_fine, ingresso_confermato_il, origine, gestione, proprietario:proprietario_id(stripe_account_id)")
       .eq("id", id.data)
       .eq("studente_id", userId)
       .maybeSingle();
@@ -719,11 +719,20 @@ router.post(FLOW_ROUTE_PATHS.ME_CONTRACT_PAY, requireAuth, messageLimiter, async
       id: number;
       stato: string;
       canone_mensile: number | string;
+      data_inizio: string;
       data_fine: string;
       ingresso_confermato_il: string | null;
+      origine: "roomly" | "importato";
+      gestione: boolean;
       proprietario: { stripe_account_id: string | null } | null;
     } | null;
     if (!contract) return res.status(404).json({ error: "Contract not found" });
+    // Imported contracts were signed outside Roomly: no signing payment, and the
+    // rent goes through Roomly only with "Gestione Roomly".
+    const imported = contract.origine === "importato";
+    if (imported && (body.data.kind === "firma" || !contract.gestione)) {
+      return res.status(409).json({ error: "This rent is not paid through Roomly" });
+    }
     const rent = Number(contract.canone_mensile);
     const returnUrl = `${appOrigin()}${STUDENT_CONTRACT_PAGE}`;
 
@@ -778,16 +787,21 @@ router.post(FLOW_ROUTE_PATHS.ME_CONTRACT_PAY, requireAuth, messageLimiter, async
       return res.json(CheckoutResponse.parse({ url: session.url }));
     }
 
-    // Monthly rent: only after the move-in, straight to the owner minus the management fee.
-    if (!contract.ingresso_confermato_il) return res.status(409).json({ error: "Rent is paid through Roomly after the move-in" });
+    // Monthly rent: only after the move-in (imported: from the start), straight to the owner minus the management fee.
+    if (!imported && !contract.ingresso_confermato_il) {
+      return res.status(409).json({ error: "Rent is paid through Roomly after the move-in" });
+    }
     const ownerAccount = contract.proprietario?.stripe_account_id;
     if (!ownerAccount) return res.status(409).json({ error: "The owner has not set up payouts yet" });
     const month = currentMonthStart();
-    // The first month was paid at signing.
-    if (month.slice(0, 7) === contract.ingresso_confermato_il.slice(0, 7)) {
+    // Roomly contracts: the first month was paid at signing.
+    if (!imported && month.slice(0, 7) === contract.ingresso_confermato_il!.slice(0, 7)) {
       return res.status(409).json({ error: "This month was paid at signing" });
     }
     if (month > contract.data_fine) return res.status(409).json({ error: "The contract has ended" });
+    if (imported && month < contract.data_inizio.slice(0, 7) + "-01") {
+      return res.status(409).json({ error: "The contract has not started yet" });
+    }
     const amounts = monthlyRentPayment(rent);
     const { data: existing, error: existingError } = await supabaseAdmin
       .from("pagamenti")

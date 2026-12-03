@@ -21,6 +21,9 @@ import {
   type OwnerContractItem,
   type StudentContractStage,
   type StudentJourneyItem,
+  type ContractType,
+  type ImportStatus,
+  type RentRegime,
 } from "@workspace/api-zod";
 import {
   AdminContractsResponse,
@@ -83,6 +86,15 @@ type ContractRow = {
   estremi_registrazione: string | null;
   concluso_il: string | null;
   created_at: string;
+  tipo: ContractType;
+  regime_canone: RentRegime;
+  origine: "roomly" | "importato";
+  stato_import: ImportStatus | null;
+  nota_admin_import: string | null;
+  gestione: boolean;
+  metodo_pagamento: "stripe" | "bonifico" | "contanti" | null;
+  inquilino_nome: string | null;
+  inquilino_cognome: string | null;
   stanza?: RoomRow;
   studente?: PersonRow;
 };
@@ -102,6 +114,15 @@ const CONTRACT_SELECT = `
   estremi_registrazione,
   concluso_il,
   created_at,
+  tipo,
+  regime_canone,
+  origine,
+  stato_import,
+  nota_admin_import,
+  gestione,
+  metodo_pagamento,
+  inquilino_nome,
+  inquilino_cognome,
   stanza:stanza_id(titolo, indirizzo, citta),
   studente:studente_id(nome_utente, nome, cognome, foto_profilo, corso_di_studio, universita:universita_id(nome))
 `;
@@ -132,6 +153,12 @@ const displayName = (person: PersonRow | undefined, fallback = "Studente"): stri
   const full = `${person.nome ?? ""} ${person.cognome ?? ""}`.trim();
   return full || person.nome_utente || fallback;
 };
+
+/** Name of the tenant: the Roomly student, or the external tenant written in an imported contract. */
+const tenantName = (row: Pick<ContractRow, "studente" | "inquilino_nome" | "inquilino_cognome">) =>
+  row.inquilino_nome || row.inquilino_cognome
+    ? `${row.inquilino_nome ?? ""} ${row.inquilino_cognome ?? ""}`.trim()
+    : displayName(row.studente);
 
 const roomAddress = (room: RoomRow | undefined) =>
   [room?.indirizzo, room?.citta].map((part) => part?.trim()).filter(Boolean).join(", ");
@@ -164,7 +191,7 @@ const toContract = (row: ContractRow, today: string, studentPhotoUrls?: Map<stri
   roomId: row.stanza_id,
   roomTitle: row.stanza?.titolo ?? "",
   roomAddress: roomAddress(row.stanza),
-  studentName: displayName(row.studente),
+  studentName: tenantName(row),
   studentPhotoUrl: (row.studente?.foto_profilo && studentPhotoUrls?.get(row.studente.foto_profilo)) || null,
   studentUniversity: row.studente?.universita?.nome ?? null,
   studentCourse: row.studente?.corso_di_studio ?? null,
@@ -181,6 +208,13 @@ const toContract = (row: ContractRow, today: string, studentPhotoUrls?: Map<stri
   registrationDeadline: registrationDeadlineOf(row),
   endedOn: row.concluso_il,
   createdAt: row.created_at,
+  type: row.tipo,
+  regime: row.regime_canone,
+  origin: row.origine,
+  importStatus: row.stato_import,
+  importNote: row.nota_admin_import,
+  management: row.gestione,
+  paymentMethod: row.metodo_pagamento,
 });
 
 function serverError(res: Response, label: string, error: unknown) {
@@ -189,7 +223,7 @@ function serverError(res: Response, label: string, error: unknown) {
 }
 
 /** Contracts are owner-only: checks `utenti.owner` (mount after requireAuth). */
-async function requireOwnerAccount(req: Request, res: Response, next: NextFunction): Promise<void> {
+export async function requireOwnerAccount(req: Request, res: Response, next: NextFunction): Promise<void> {
   const { userId } = req as AuthenticatedRequest;
   const { data, error } = await supabaseAdmin.from("utenti").select("owner").eq("id", userId).maybeSingle();
   if (error) {
@@ -468,7 +502,7 @@ router.post(FLOW_ROUTE_PATHS.ADMIN_CONTRACT_STATUS, requireAuth, requireAdmin, m
     if (contractError) throw contractError;
     if (!contract) return res.status(404).json({ error: "Contract not found" });
     // Signing makes the contract active: the student must not have another one running.
-    if (action === "mark_signed" && (await studentHasActiveContract(contract.studente_id, id.data))) {
+    if (action === "mark_signed" && contract.studente_id && (await studentHasActiveContract(contract.studente_id, id.data))) {
       return res.status(409).json({ error: ACTIVE_CONTRACT_ERROR });
     }
 
@@ -586,6 +620,8 @@ router.get(FLOW_ROUTE_PATHS.ADMIN_CONTRACTS, requireAuth, requireAdmin, async (_
           proprietario:proprietario_id(nome_utente, nome, cognome)
         `)
         .in("stato", ["bozza", "in_attesa_firma", "firmato", "registrato"])
+        // Imported contracts skip signing and move-in: they are reviewed in their own list.
+        .eq("origine", "roomly")
         .order("data_inizio", { ascending: true })
         .limit(ADMIN_LIST_LIMIT),
       supabaseAdmin.from("pagamenti").select("contratto_id").eq("tipo", "firma").in("stato", ["pagato", "trasferito"]),
@@ -672,6 +708,8 @@ type StudentContractRow = {
   registrato_il: string | null;
   concluso_il: string | null;
   ingresso_confermato_il: string | null;
+  origine: "roomly" | "importato";
+  gestione: boolean;
   stanza?: RoomRow & { garanzia_modalita?: ListingDepositMode | null };
   proprietario?: PersonRow;
 };
@@ -701,6 +739,8 @@ const STUDENT_CONTRACT_SELECT = `
   registrato_il,
   concluso_il,
   ingresso_confermato_il,
+  origine,
+  gestione,
   stanza:stanza_id(titolo, indirizzo, citta, garanzia_modalita),
   proprietario:proprietario_id(nome_utente, nome, cognome, foto_profilo)
 `;
@@ -713,6 +753,39 @@ const STUDENT_REQUEST_SELECT = `
   copertura,
   stanza:stanza_id(titolo, indirizzo, citta, garanzia_modalita, proprietario_id, proprietario:proprietario_id(nome_utente, nome, cognome, foto_profilo))
 `;
+
+/**
+ * A contract imported by an owner names its tenant by email. When that person
+ * signs in to Roomly with the same, confirmed email (a student account), the
+ * contract is linked to them, so they see it and, with "Gestione Roomly", pay
+ * the rent here. Only contracts with no account yet are linked, never moved.
+ */
+async function linkImportedContracts(userId: string, email: string | undefined) {
+  if (!email) return;
+  const { data: waiting, error } = await supabaseAdmin
+    .from("contratti")
+    .select("id")
+    .is("studente_id", null)
+    .eq("origine", "importato")
+    .eq("inquilino_email", email.trim().toLowerCase())
+    .neq("stato", "annullato");
+  if (error) throw error;
+  if (!waiting?.length) return;
+  // Only a confirmed email proves the person owns the address the owner wrote.
+  const [{ data: authUser, error: authError }, { data: account, error: accountError }] = await Promise.all([
+    supabaseAdmin.auth.admin.getUserById(userId),
+    supabaseAdmin.from("utenti").select("owner").eq("id", userId).maybeSingle(),
+  ]);
+  if (authError) throw authError;
+  if (accountError) throw accountError;
+  if (!authUser.user?.email_confirmed_at || account?.owner === true) return;
+  const { error: linkError } = await supabaseAdmin
+    .from("contratti")
+    .update({ studente_id: userId, updated_at: new Date().toISOString() })
+    .in("id", waiting.map((row) => row.id))
+    .is("studente_id", null);
+  if (linkError) throw linkError;
+}
 
 /** Signed and over: ended by the owner, or past its end date. */
 const isPastContract = (row: StudentContractRow, today: string) =>
@@ -740,9 +813,10 @@ const currentMonthOf = (start: string, today: string, months: number) => {
  * student's contract.
  */
 router.get(API_ROUTE_PATHS.ME_CONTRACT, requireAuth, chatReadLimiter, async (req, res) => {
-  const { userId } = req as AuthenticatedRequest;
+  const { userId, userEmail } = req as AuthenticatedRequest;
   const today = todayIso();
   try {
+    await linkImportedContracts(userId, userEmail);
     const [contractsResult, requestsResult] = await Promise.all([
       supabaseAdmin
         .from("contratti")
@@ -829,6 +903,9 @@ router.get(API_ROUTE_PATHS.ME_CONTRACT, requireAuth, chatReadLimiter, async (req
             registeredOn: row.registrato_il,
             signingPaid: signingPaid.has(row.id),
             movedInOn: row.ingresso_confermato_il,
+            origin: row.origine,
+            // Imported: only with "Gestione Roomly". Roomly contracts: after the move-in.
+            rentOnRoomly: row.origine === "importato" ? row.gestione : row.ingresso_confermato_il != null,
           },
         };
       });

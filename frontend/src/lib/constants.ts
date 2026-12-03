@@ -30,6 +30,7 @@ export const APP_ROUTES = {
   OWNER_PROFILE_PREFERENCES: '/owner/profile/preferences',
   OWNER_LISTING_EDIT: '/owner/listings/:id/edit',
   OWNER_CONTRACTS: '/owner/contracts',
+  OWNER_CONTRACT_IMPORT: '/owner/contracts/import',
   OWNER_DASHBOARD: '/owner',
   VERIFICATION: '/verifica',
   ADMIN_DASHBOARD: '/admin',

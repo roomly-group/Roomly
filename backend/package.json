@@ -11,6 +11,7 @@
     "audit:fix": "npm audit fix"
   },
   "dependencies": {
+    "@aws-sdk/client-sesv2": "^3.1184.0",
     "@supabase/supabase-js": "^2.112.4",
     "@workspace/api-zod": "file:./local-libs/api-zod",
     "cookie-parser": "^1.4.7",

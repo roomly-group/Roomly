@@ -1,5 +1,6 @@
 import * as zod from "zod";
 import { COVERAGE_CHOICES } from "./flow";
+import { ContractTypeSchema, RentRegimeSchema } from "./concordato-napoli";
 
 // ===================== CONFIGURATION =====================
 
@@ -35,6 +36,15 @@ export const CONTRACT_REGISTRATION_DEADLINE_DAYS = 30 as const;
 /** Maximum length of the registration details the owner writes down (characters). */
 export const CONTRACT_REGISTRATION_REFERENCE_MAX_LENGTH = 120 as const;
 
+/** Where a contract comes from: prepared by Roomly, or imported by the owner (contratti.origine). */
+export const CONTRACT_ORIGINS = ["roomly", "importato"] as const;
+/** Imported contract and Roomly guarantee review (contratti.stato_import). */
+export const IMPORT_STATUSES = ["confermato", "garanzia_in_revisione", "garanzia_approvata", "garanzia_rifiutata"] as const;
+export type ImportStatus = (typeof IMPORT_STATUSES)[number];
+/** Stored payment methods; "esterno" = paid outside Roomly before the import (pagamenti.metodo). */
+export const PAYMENT_METHODS = ["stripe", "bonifico", "contanti", "esterno"] as const;
+export type PaymentMethod = (typeof PAYMENT_METHODS)[number];
+
 // ===================== SCHEMAS =====================
 
 const IsoDate = zod.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Expected a YYYY-MM-DD date");
@@ -68,6 +78,16 @@ export const OwnerContract = zod.object({
   registrationDeadline: IsoDate.nullable(),
   endedOn: IsoDate.nullable(),
   createdAt: zod.string(),
+  type: ContractTypeSchema,
+  regime: RentRegimeSchema,
+  origin: zod.enum(CONTRACT_ORIGINS),
+  /** Imported contracts only: confirmed, or the Roomly guarantee review. */
+  importStatus: zod.enum(IMPORT_STATUSES).nullable(),
+  /** Admin note when the guarantee was refused. */
+  importNote: zod.string().nullable(),
+  /** "Gestione Roomly": the rent is paid on Roomly. */
+  management: zod.boolean(),
+  paymentMethod: zod.enum(["stripe", "bonifico", "contanti"]).nullable(),
 });
 
 /** An accepted request that has no live contract yet: the starting point of "Nuovo contratto". */
@@ -144,6 +164,10 @@ export const StudentContractDetails = zod.object({
   signingPaid: zod.boolean(),
   /** Roomly confirmed the move-in: the first month was released to the owner. */
   movedInOn: IsoDate.nullable(),
+  /** Imported by the owner: no signing or entry fee on Roomly. */
+  origin: zod.enum(CONTRACT_ORIGINS),
+  /** The monthly rent is paid on Roomly (Roomly contracts after the move-in, imported ones with "Gestione Roomly"). */
+  rentOnRoomly: zod.boolean(),
 });
 
 /** One open rental of the student: a request still in play, or a live contract. */

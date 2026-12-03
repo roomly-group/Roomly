@@ -27,6 +27,15 @@ import {
 } from '@workspace/api-zod';
 import { useFormat } from '@/hooks/use-format';
 import { DepositModeField, RentCapWarning, VerificationNotice } from '@/components/shared/listing-flow-fields';
+import {
+  DEFAULT_LISTING_REGIME,
+  isConcordatoDraftEmpty,
+  isNapoli,
+  listingRegimeBody,
+  ListingRentRegimeSection,
+  type ListingRegimeDraft,
+} from '@/components/shared/concordato-fields';
+import { saveListingConcordato } from '@/hooks/use-contract-import';
 
 // ===================== CONFIGURATION =====================
 
@@ -67,6 +76,11 @@ export function NewListingPage() {
   const [isUploadingPhotos, setIsUploadingPhotos] = useState(false);
   const [createdListingId, setCreatedListingId] = useState<number | null>(null);
   const [uploadedPhotoCount, setUploadedPhotoCount] = useState(0);
+  // Rent regime + Napoli canone concordato data, saved right after the listing is created.
+  const [regime, setRegime] = useState<ListingRegimeDraft>(DEFAULT_LISTING_REGIME);
+  const [regimeErrors, setRegimeErrors] = useState(false);
+  const [regimeSaved, setRegimeSaved] = useState(false);
+  const [regimeSaveError, setRegimeSaveError] = useState(false);
   const [form, setForm] = useState<ListingForm>({
     title: '',
     price: 0,
@@ -159,7 +173,11 @@ export function NewListingPage() {
     const addressOk = !!form.latitude && !!form.longitude;
     setFieldsError(!fieldsOk);
     setAddressError(!addressOk);
-    if (!fieldsOk || !addressOk || createListing.isPending || isUploadingPhotos) return;
+    // Napoli only: the regime (and the data, if started) must be complete before publishing.
+    const regimeBody = isNapoli(form.city) ? listingRegimeBody(regime) : null;
+    const regimeOk = typeof regimeBody !== 'string';
+    setRegimeErrors(!regimeOk);
+    if (!fieldsOk || !addressOk || !regimeOk || createListing.isPending || isUploadingPhotos) return;
 
     const payload: ListingInput = {
       title: form.title.trim(),
@@ -181,13 +199,25 @@ export function NewListingPage() {
     };
 
     let listingId = createdListingId;
+    let regimeFailed = false;
     setPhotoUploadError(false);
+    setRegimeSaveError(false);
     setIsUploadingPhotos(true);
     try {
       if (!listingId) {
         const listing = await createListing.mutateAsync({ data: payload });
         listingId = listing.id;
         setCreatedListingId(listingId);
+      }
+
+      if (regimeBody && !regimeSaved) {
+        try {
+          await saveListingConcordato(listingId, regimeBody);
+        } catch (error) {
+          regimeFailed = true;
+          throw error;
+        }
+        setRegimeSaved(true);
       }
 
       for (let index = uploadedPhotoCount; index < selectedPhotos.length; index += 1) {
@@ -205,7 +235,8 @@ export function NewListingPage() {
       setLocation(APP_ROUTES.LISTING_DETAIL.replace(':id', String(listingId)));
     } catch (error) {
       console.error('Failed to create listing or upload photos:', error);
-      if (listingId) setPhotoUploadError(true);
+      if (regimeFailed) setRegimeSaveError(true);
+      else if (listingId) setPhotoUploadError(true);
     } finally {
       setIsUploadingPhotos(false);
     }
@@ -279,8 +310,22 @@ export function NewListingPage() {
                   {t('newListing.priceTooHigh').replace('{price}', format.price(LISTING_INPUT_LIMITS.PRICE_MAX_EUR))}
                 </span>
               )}
-              <RentCapWarning price={Number(form.price)} city={form.city} />
+              {/* The flat cap is a rough guide only until the precise Napoli data are filled in. */}
+              {regime.regime === 'concordato' && isConcordatoDraftEmpty(regime.concordato) && (
+                <RentCapWarning price={Number(form.price)} city={form.city} />
+              )}
             </Field>
+
+            {/* Locked once saved: later changes go through "Modifica annuncio". */}
+            <fieldset disabled={regimeSaved}>
+              <ListingRentRegimeSection
+                city={form.city}
+                price={Number(form.price)}
+                value={regime}
+                onChange={setRegime}
+                showErrors={regimeErrors}
+              />
+            </fieldset>
 
             <DepositModeField value={form.depositMode ?? 'solo_cauzione'} onChange={(mode) => setForm((current) => ({ ...current, depositMode: mode }))} />
 
@@ -305,6 +350,12 @@ export function NewListingPage() {
             {fieldsError && (
               <p className="mt-5 flex items-center gap-2 rounded-xl bg-[#f7ddd1] px-4 py-3 text-sm font-bold text-[#a74b32]">
                 <CircleAlert size={16} /> {t('newListing.fieldsRequired')}
+              </p>
+            )}
+
+            {regimeSaveError && (
+              <p className="mt-5 flex items-center gap-2 rounded-xl bg-[#f7ddd1] px-4 py-3 text-sm font-bold text-[#a74b32]" role="alert">
+                <CircleAlert size={16} /> {t('concordato.saveError')}
               </p>
             )}
 

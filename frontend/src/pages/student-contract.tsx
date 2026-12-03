@@ -518,7 +518,8 @@ function RentCard({ journey, paymentsEnabled }: { journey: StudentJourneyItem; p
   const { toast } = useToast();
   const pay = usePayContract();
   const contract = journey.contract;
-  if (!contract?.movedInOn) return null;
+  // Roomly contracts after the move-in; imported ones only with "Gestione Roomly".
+  if (!contract?.rentOnRoomly) return null;
   const start = async () => {
     try {
       await pay.mutateAsync({ contractId: contract.id, kind: 'affitto' });
@@ -701,8 +702,15 @@ function JourneyView({
           </p>
           {chatHref && <ChatLink href={chatHref} tone="secondary" label={t('studentContract.openChat')} className="mt-5" />}
         </HeroPanel>
-        {timeline}
-        {!contract.signingPaid && <PaymentCard journey={journey} paymentsEnabled={paymentsEnabled} />}
+        {/* Imported contracts were signed outside Roomly: no Roomly steps, no signing payment. */}
+        {contract.origin === 'importato' ? (
+          <p className={cn(CARD_CLASS, 'p-6 text-sm leading-6 text-ink')}>{t('studentContract.importedNote')}</p>
+        ) : (
+          <>
+            {timeline}
+            {!contract.signingPaid && <PaymentCard journey={journey} paymentsEnabled={paymentsEnabled} />}
+          </>
+        )}
         <TermsCard journey={journey} chatHref={chatHref} />
       </div>
     );

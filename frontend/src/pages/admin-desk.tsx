@@ -13,6 +13,7 @@ import {
   useAdminListingsToVerify,
   useAdminVerifyListing,
 } from '@/hooks/use-flow';
+import { openAdminContractDocument, useAdminDecideImportGuarantee, useAdminImportGuarantees } from '@/hooks/use-contract-import';
 import { AppShell } from '@/components/layout/app-shell';
 import { PageIntro } from '@/components/shared/page-intro';
 import { QueryError } from '@/components/shared/query-error';
@@ -339,6 +340,89 @@ function Contracts() {
   );
 }
 
+/** Imported contracts whose owner asked for the Roomly guarantee: read the PDFs, approve or refuse with a reason. */
+function ImportGuarantees() {
+  const { t } = useLanguage();
+  const format = useFormat();
+  const { toast } = useToast();
+  const query = useAdminImportGuarantees();
+  const decide = useAdminDecideImportGuarantee();
+  // Reason typed per contract; refusing needs one (the owner reads it).
+  const [notes, setNotes] = useState<Record<number, string>>({});
+  const [missingNote, setMissingNote] = useState<number | null>(null);
+  if (query.isError) return <QueryError onRetry={() => void query.refetch()} />;
+  const items = query.data?.contracts ?? [];
+  const onError = () => toast({ title: t('messages.actionFailed'), variant: 'destructive' });
+  const refuse = (id: number) => {
+    const note = (notes[id] ?? '').trim();
+    if (!note) {
+      setMissingNote(id);
+      return;
+    }
+    setMissingNote(null);
+    decide.mutate({ id, approve: false, note }, { onError });
+  };
+  return (
+    <Section title={t('adminImport.title')} hint={t('adminImport.hint')}>
+      {items.length === 0 ? (
+        <Empty text={t('adminImport.empty')} />
+      ) : (
+        <ul>
+          {items.map((item) => (
+            <li key={item.id} className={ROW_CLASS}>
+              <div className="min-w-0 flex-1">
+                <p className="truncate font-black text-pine">{item.roomTitle}</p>
+                <p className="truncate text-xs text-sage">
+                  {t('adminImport.meta').replace('{owner}', item.ownerName).replace('{tenant}', item.tenantName)} ·{' '}
+                  {t(`contractType.${item.type}` as TranslationKey)} · {format.date(item.startDate)} – {format.date(item.endDate)} · {format.price(item.monthlyRent)}
+                </p>
+                <div className="mt-1 flex flex-wrap gap-2">
+                  {item.documents.map((document) => (
+                    <button
+                      key={document.id}
+                      type="button"
+                      onClick={() => void openAdminContractDocument(item.id, document.id).catch(onError)}
+                      className="inline-flex min-h-9 items-center gap-1 rounded-full border border-line px-3 text-xs font-bold text-shutter hover:bg-mint-mist"
+                    >
+                      <FileText size={13} aria-hidden /> {t(`contractDocs.kind.${document.kind}` as TranslationKey)}
+                    </button>
+                  ))}
+                </div>
+                <Input
+                  value={notes[item.id] ?? ''}
+                  onChange={(event) => setNotes((current) => ({ ...current, [item.id]: event.target.value }))}
+                  placeholder={t('adminImport.notePlaceholder')}
+                  maxLength={500}
+                  className="mt-2 h-10 rounded-xl"
+                  aria-invalid={missingNote === item.id}
+                />
+                {missingNote === item.id && (
+                  <p className="mt-1 flex items-center gap-1 text-xs font-bold text-terracotta" role="alert">
+                    <CircleAlert size={13} aria-hidden /> {t('adminImport.noteRequired')}
+                  </p>
+                )}
+              </div>
+              <div className="flex gap-2">
+                <Button
+                  className="h-10 rounded-xl px-4"
+                  disabled={decide.isPending}
+                  onClick={() => decide.mutate({ id: item.id, approve: true, note: (notes[item.id] ?? '').trim() || undefined }, { onError })}
+                  data-testid={`button-approve-import-guarantee-${item.id}`}
+                >
+                  {t('adminImport.approve')}
+                </Button>
+                <Button variant="outline" className="h-10 rounded-xl px-4" disabled={decide.isPending} onClick={() => refuse(item.id)}>
+                  {t('adminImport.refuse')}
+                </Button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Section>
+  );
+}
+
 export function AdminDeskPage() {
   const { t } = useLanguage();
   return (
@@ -348,6 +432,7 @@ export function AdminDeskPage() {
         <ListingsToVerify />
         <Contracts />
         <Guarantees />
+        <ImportGuarantees />
       </div>
     </AppShell>
   );

@@ -28,6 +28,16 @@ import {
 import { useFormat } from '@/hooks/use-format';
 import { DepositModeField, RentCapWarning, VerificationNotice } from '@/components/shared/listing-flow-fields';
 import type { ListingDepositMode, ListingVerificationStatus } from '@workspace/api-zod';
+import {
+  DEFAULT_LISTING_REGIME,
+  draftFromConcordato,
+  isConcordatoDraftEmpty,
+  isNapoli,
+  listingRegimeBody,
+  ListingRentRegimeSection,
+  type ListingRegimeDraft,
+} from '@/components/shared/concordato-fields';
+import { getListingConcordato, saveListingConcordato } from '@/hooks/use-contract-import';
 
 type EditableListingPhoto = {
   id: number;
@@ -78,6 +88,11 @@ export function EditListingPage() {
   const [saveError, setSaveError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [verificationStatus, setVerificationStatus] = useState<ListingVerificationStatus | null>(null);
+  // Rent regime + Napoli canone concordato data (own endpoint). Saved only if
+  // they were loaded, so a failed load never overwrites what is stored.
+  const [regime, setRegime] = useState<ListingRegimeDraft>(DEFAULT_LISTING_REGIME);
+  const [regimeLoaded, setRegimeLoaded] = useState(false);
+  const [regimeErrors, setRegimeErrors] = useState(false);
   const [form, setForm] = useState<ListingForm>({
     title: '',
     price: 0,
@@ -144,6 +159,16 @@ export function EditListingPage() {
         };
         setForm(listingData);
         setVerificationStatus(data.verificationStatus ?? null);
+        getListingConcordato(listingId)
+          .then((stored) => {
+            setRegime({
+              regime: stored.regime,
+              freeConfirmed: stored.freeRegimeConfirmedAt != null,
+              concordato: draftFromConcordato(stored.data),
+            });
+            setRegimeLoaded(true);
+          })
+          .catch((err: unknown) => console.error('Error fetching listing rent data:', err));
         setExistingPhotos(data.photos ?? []);
         setLoading(false);
       })
@@ -238,7 +263,11 @@ export function EditListingPage() {
     const addressOk = !!form.latitude && !!form.longitude;
     setFieldsError(!fieldsOk);
     setAddressError(!addressOk);
-    if (!fieldsOk || !addressOk || isSaving) return;
+    // Napoli only: the regime (and the data, if started) must be complete before saving.
+    const regimeBody = regimeLoaded && isNapoli(form.city) ? listingRegimeBody(regime) : null;
+    const regimeOk = typeof regimeBody !== 'string';
+    setRegimeErrors(!regimeOk);
+    if (!fieldsOk || !addressOk || !regimeOk || isSaving) return;
 
     const payload: ListingForm = {
       title: form.title.trim(),
@@ -270,6 +299,16 @@ export function EditListingPage() {
         },
         body: JSON.stringify(payload),
       });
+
+      if (regimeBody) {
+        try {
+          await saveListingConcordato(listingId, regimeBody);
+        } catch (err) {
+          console.error('Error saving listing rent data:', err);
+          setSaveError(t('concordato.saveError'));
+          return;
+        }
+      }
 
       isUploadingPhotos = selectedPhotos.length > 0;
       for (const photo of selectedPhotos) {
@@ -411,8 +450,21 @@ export function EditListingPage() {
                   {t('newListing.priceTooHigh').replace('{price}', format.price(LISTING_INPUT_LIMITS.PRICE_MAX_EUR))}
                 </span>
               )}
-              <RentCapWarning price={Number(form.price)} city={form.city} />
+              {/* The flat cap is a rough guide only until the precise Napoli data are filled in. */}
+              {regime.regime === 'concordato' && isConcordatoDraftEmpty(regime.concordato) && (
+                <RentCapWarning price={Number(form.price)} city={form.city} />
+              )}
             </Field>
+
+            {regimeLoaded && (
+              <ListingRentRegimeSection
+                city={form.city}
+                price={Number(form.price)}
+                value={regime}
+                onChange={setRegime}
+                showErrors={regimeErrors}
+              />
+            )}
 
             <DepositModeField value={form.depositMode ?? 'solo_cauzione'} onChange={(mode) => setForm((current) => ({ ...current, depositMode: mode }))} />
 

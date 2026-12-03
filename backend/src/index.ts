@@ -4,6 +4,7 @@ import app from "./app.js";
 import { logger } from "./lib/logger.js";
 import { scheduleVerificationPurge } from "./lib/verification.js";
 import { scheduleVisitJob } from "./routes/flow.js";
+import { scheduleContractFilesJob } from "./routes/contract-import.js";
 
 const rawPort = process.env["PORT"];
 
@@ -30,4 +31,6 @@ app.listen(port, (err) => {
   scheduleVerificationPurge();
   // Visit reminders, "Ti è piaciuta?" after the visit (routes/flow.ts).
   scheduleVisitJob();
+  // Unused import files after a day, contract files 10 years after the end (routes/contract-import.ts).
+  scheduleContractFilesJob();
 });
