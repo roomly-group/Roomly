@@ -17,6 +17,7 @@ import {
   REQUEST_COOLDOWN_CODE,
   REQUEST_REJECTION_COOLDOWN_DAYS,
   SAFETY_ERROR_CODES,
+  SIGNED_CONTRACT_STATUSES,
 } from "@workspace/api-zod";
 import { errorForLog, logger } from "../lib/logger.js";
 import { insertMessage, postSystemMessage, type MessageRow } from "../lib/chat-system.js";
@@ -224,7 +225,7 @@ async function conversationHasSignedContract(conversationId: number): Promise<bo
     .from("contratti")
     .select("id")
     .eq("conversazione_id", conversationId)
-    .in("stato", ["firmato", "registrato", "concluso"])
+    .in("stato", [...SIGNED_CONTRACT_STATUSES, "concluso"])
     .limit(1);
   if (error) throw error;
   return (data ?? []).length > 0;

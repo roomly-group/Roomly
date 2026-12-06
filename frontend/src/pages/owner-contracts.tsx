@@ -3,7 +3,10 @@ import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { ChevronRight, CircleAlert, Download, FileText, FileUp, Loader2, MessageCircle, Search, Wallet, X } from 'lucide-react';
 import { Link } from 'wouter';
 import {
+  ART3_REASONS,
   CONTRACT_EVENT_KINDS,
+  SIGNED_CONTRACT_STATUSES,
+  type Art3Reason,
   CONTRACT_FILE_MAX_BYTES,
   CONTRACT_FILE_MIME,
   type ContractEventKind,
@@ -17,6 +20,8 @@ import { useFormat } from '@/hooks/use-format';
 import { useToast } from '@/hooks/use-toast';
 import { ownerContractsExportUrl, useOwnerContracts } from '@/hooks/use-owner-contracts';
 import { useOwnerPayoutsOnboarding } from '@/hooks/use-flow';
+import { useOwnerNotice } from '@/hooks/use-native-flow';
+import { useNativeFlowErrorText } from '@/components/shared/native-flow-ui';
 import {
   importErrorOf,
   openOwnerContractDocument,
@@ -46,6 +51,8 @@ const OWNER_CONTRACTS_TEST_IDS = {
   TAB_PREFIX: 'tab-contracts-',
   INPUT_SEARCH: 'input-search-contracts',
   ROW_PREFIX: 'row-contract-',
+  SELECT_NOTICE_REASON: 'select-notice-reason',
+  BUTTON_SAVE_NOTICE: 'button-save-owner-notice',
 } as const;
 
 /** Filter tabs in display order ("all" plus the backend's groups). */
@@ -57,8 +64,11 @@ const TABS: { key: 'all' | ContractGroup; label: TranslationKey }[] = [
   { key: 'ended', label: 'contracts.tabEnded' },
 ];
 
-/** Contract steps on which the owner may still add documents (imported contracts). */
-const LIVE_STATUSES: OwnerContractItem['status'][] = ['firmato', 'registrato'];
+/** Contract steps on which the owner may still add documents (imported contracts): every signed step. */
+const LIVE_STATUSES: readonly OwnerContractItem['status'][] = SIGNED_CONTRACT_STATUSES;
+
+/** Signed steps still waiting for something before registration (counted in "to complete"). */
+const TO_COMPLETE_STATUSES: readonly OwnerContractItem['status'][] = ['firmato', 'in_attesa_attestazione'];
 
 const PAYMENT_METHOD_LABELS: Record<NonNullable<OwnerContractItem['paymentMethod']>, TranslationKey> = {
   stripe: 'contractDocs.management',
@@ -77,6 +87,9 @@ const DIALOG_CONTENT_CLASS =
 const fill = (text: string, values: Record<string, string | number>) =>
   text.replace(/\{(\w+)\}/g, (match, key: string) => (key in values ? String(values[key]) : match));
 
+/** Last day of the contract: the effective end (4+4 notice, withdrawal, renewal) wins over the written one. */
+const endOf = (contract: OwnerContractItem) => contract.effectiveEnd ?? contract.endDate;
+
 type Tone = 'neutral' | 'mint' | 'sun' | 'terracotta' | 'muted';
 
 /** Badge text and colour: the step that needs attention wins over the period. */
@@ -85,8 +98,10 @@ function statusBadge(contract: OwnerContractItem): { label: TranslationKey; tone
   if (contract.status === 'in_attesa_firma') return { label: 'contracts.statusWaiting', tone: 'neutral' };
   if (contract.status === 'annullato') return { label: 'contracts.statusCancelled', tone: 'muted' };
   if (contract.group === 'ended') return { label: 'contracts.statusEnded', tone: 'muted' };
+  if (contract.status === 'in_attesa_attestazione') return { label: 'contracts.statusAttestation', tone: 'sun' };
   if (contract.status === 'firmato') return { label: 'contracts.statusToRegister', tone: 'sun' };
   if (contract.group === 'expiring') return { label: 'contracts.statusExpiring', tone: 'terracotta' };
+  if (contract.status === 'rinnovato') return { label: 'contracts.statusRenewed', tone: 'mint' };
   return { label: 'contracts.statusActive', tone: 'mint' };
 }
 
@@ -126,11 +141,12 @@ function useNextStep() {
       default:
         break;
     }
-    if (contract.group === 'ended') return fill(t('contracts.nextEnded'), { date: format.longDate(contract.endedOn ?? contract.endDate) });
+    if (contract.group === 'ended') return fill(t('contracts.nextEnded'), { date: format.longDate(contract.endedOn ?? endOf(contract)) });
+    if (contract.status === 'in_attesa_attestazione') return t('contracts.nextAttestation');
     if (contract.status === 'firmato' && contract.registrationDeadline) {
       return fill(t('contracts.nextRegister'), { date: format.longDate(contract.registrationDeadline) });
     }
-    if (contract.group === 'expiring') return fill(t('contracts.nextExpiring'), { date: format.longDate(contract.endDate) });
+    if (contract.group === 'expiring') return fill(t('contracts.nextExpiring'), { date: format.longDate(endOf(contract)) });
     return contract.registeredOn ? fill(t('contracts.nextRegistered'), { date: format.longDate(contract.registeredOn) }) : '';
   };
 }
@@ -191,7 +207,7 @@ function ContractRow({ contract, onOpen }: { contract: OwnerContractItem; onOpen
         </div>
         <div className="flex items-baseline gap-3 lg:block">
           <p className="text-sm text-ink">
-            {format.monthYear(contract.startDate)} – {format.monthYear(contract.endDate)}
+            {format.monthYear(contract.startDate)} – {format.monthYear(endOf(contract))}
           </p>
           <p className="text-xs text-sage">{fill(t('contracts.months'), { n: contract.months })}</p>
           <p className="ml-auto text-sm font-black tabular-nums text-ink lg:hidden">
@@ -275,8 +291,9 @@ function ContractDialog({ contract, onClose }: { contract: OwnerContractItem | n
           <dl>
             <DetailLine
               label={t('contracts.detailPeriod')}
-              value={`${format.longDate(contract.startDate)} – ${format.longDate(contract.endDate)}`}
+              value={`${format.longDate(contract.startDate)} – ${format.longDate(endOf(contract))}`}
             />
+            {contract.firstTerm && <DetailLine label={t('ownerNotice.firstTerm')} value={format.longDate(contract.firstTerm)} />}
             <DetailLine label={t('contracts.detailRent')} value={format.price(contract.monthlyRent)} />
             {contract.deposit != null && <DetailLine label={t('contracts.detailDeposit')} value={format.price(contract.deposit)} />}
             {contract.signedOn && <DetailLine label={t('contracts.detailSigned')} value={format.longDate(contract.signedOn)} />}
@@ -286,6 +303,18 @@ function ContractDialog({ contract, onClose }: { contract: OwnerContractItem | n
             <DetailLine label={t('contractDocs.type')} value={t(`contractType.${contract.type}` as TranslationKey)} />
             {contract.paymentMethod && <DetailLine label={t('contractDocs.payment')} value={t(PAYMENT_METHOD_LABELS[contract.paymentMethod])} />}
           </dl>
+
+          {contract.noticeOn && (
+            <p className="rounded-xl bg-cream px-4 py-3 text-sm font-bold text-pine">
+              {fill(t('ownerNotice.sentOn'), { date: format.longDate(contract.noticeOn), end: format.longDate(endOf(contract)) })}
+            </p>
+          )}
+          {contract.withdrawalOn && (
+            <p className="rounded-xl bg-cream px-4 py-3 text-sm font-bold text-pine">
+              {fill(t('ownerNotice.withdrawalOn'), { date: format.longDate(contract.withdrawalOn), end: format.longDate(endOf(contract)) })}
+            </p>
+          )}
+          {contract.noticeDeadline && contract.firstTerm && <OwnerNoticeForm contract={contract} />}
 
           {contract.origin === 'importato' ? <ImportedContractDetail contract={contract} /> : <p className="text-xs leading-5 text-sage">{t('flow.ownerRoomlyHandles')}</p>}
 
@@ -300,6 +329,95 @@ function ContractDialog({ contract, onClose }: { contract: OwnerContractItem | n
         </div>
       )}
     </DialogShell>
+  );
+}
+
+// ===================== 4+4: OWNER NOTICE (DISDETTA) =====================
+
+/** Today as YYYY-MM-DD in the browser's time zone (the server checks it again). */
+const todayIso = () => {
+  const now = new Date();
+  return new Date(now.getTime() - now.getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
+};
+
+/**
+ * 4+4: the owner records that they denied the renewal at the first term. Only
+ * the art. 3 reasons are allowed, sent at least 6 months before the term; the
+ * server checks both and the contract then ends at the first term.
+ */
+function OwnerNoticeForm({ contract }: { contract: OwnerContractItem }) {
+  const { t } = useLanguage();
+  const { toast } = useToast();
+  const format = useFormat();
+  const errorText = useNativeFlowErrorText();
+  const notice = useOwnerNotice();
+  const today = todayIso();
+  const [reason, setReason] = useState<Art3Reason | ''>('');
+  const [date, setDate] = useState(today);
+  const [error, setError] = useState<string | null>(null);
+  // The day sent can be neither in the future nor after the 6-month deadline.
+  const maxDate = contract.noticeDeadline && contract.noticeDeadline < today ? contract.noticeDeadline : today;
+
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!reason || !date) {
+      setError(t('nativeContract.missingFields'));
+      return;
+    }
+    setError(null);
+    try {
+      await notice.mutateAsync({ contractId: contract.id, date, reason });
+      toast({ title: t('ownerNotice.done') });
+    } catch (noticeError) {
+      setError(errorText(noticeError));
+    }
+  };
+
+  return (
+    <form onSubmit={(event) => void submit(event)} className="space-y-3 rounded-2xl border border-line p-4">
+      <h3 className="font-black text-pine">{t('ownerNotice.title')}</h3>
+      <p className="text-sm leading-6 text-sage">
+        {fill(t('ownerNotice.text'), {
+          term: format.longDate(contract.firstTerm ?? contract.endDate),
+          deadline: format.longDate(contract.noticeDeadline ?? today),
+        })}
+      </p>
+      <label className="block">
+        <span className="mb-1.5 block text-xs font-black text-pine">{t('ownerNotice.reason')}</span>
+        <select
+          value={reason}
+          onChange={(e) => setReason(e.target.value as Art3Reason | '')}
+          className="form-input h-12"
+          data-testid={OWNER_CONTRACTS_TEST_IDS.SELECT_NOTICE_REASON}
+        >
+          <option value="">{t('ownerNotice.reasonPlaceholder')}</option>
+          {ART3_REASONS.map((value) => (
+            <option key={value} value={value}>
+              {t(`ownerNotice.reason.${value}` as TranslationKey)}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label className="block">
+        <span className="mb-1.5 block text-xs font-black text-pine">{t('ownerNotice.date')}</span>
+        <input type="date" value={date} min={contract.startDate} max={maxDate} onChange={(e) => setDate(e.target.value)} className="form-input h-12" />
+      </label>
+      {error && (
+        <p className="flex items-start gap-2 text-sm font-bold text-terracotta" role="alert">
+          <CircleAlert size={16} className="mt-0.5 shrink-0" aria-hidden /> {error}
+        </p>
+      )}
+      <Button
+        type="submit"
+        variant="secondary"
+        disabled={notice.isPending}
+        className="w-full"
+        data-testid={OWNER_CONTRACTS_TEST_IDS.BUTTON_SAVE_NOTICE}
+      >
+        {notice.isPending && <Loader2 size={16} className="animate-spin" aria-hidden />}
+        {t('ownerNotice.button')}
+      </Button>
+    </form>
   );
 }
 
@@ -574,7 +692,7 @@ export function OwnerContractsPage() {
     let rent = 0;
     for (const contract of contracts) {
       byGroup[contract.group] += 1;
-      if (contract.status === 'firmato' && contract.group !== 'ended') toRegister += 1;
+      if (TO_COMPLETE_STATUSES.includes(contract.status) && contract.group !== 'ended') toRegister += 1;
       if (contract.group === 'active' || contract.group === 'expiring') rent += contract.monthlyRent;
     }
     return { byGroup, toRegister, rent };

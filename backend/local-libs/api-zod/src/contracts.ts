@@ -1,18 +1,28 @@
 import * as zod from "zod";
 import { COVERAGE_CHOICES } from "./flow";
-import { ContractTypeSchema, RentRegimeSchema } from "./concordato-napoli";
+import { ContractProposal, StudentDeclarationStatus } from "./native-flow";
+import { ART3_REASONS, ContractTypeSchema, RentRegimeSchema } from "./concordato-napoli";
 
 // ===================== CONFIGURATION =====================
 
-/** Contract steps stored in `public.contratti.stato` (CHECK in migrations/010_contratti.sql). */
+/**
+ * Contract steps stored in `public.contratti.stato` (CHECK in migrations/026).
+ *   in_attesa_attestazione  canone concordato signed, waiting for the attestazione di rispondenza
+ *   rinnovato               4+4 renewed by law at its first term (second term running)
+ */
 export const CONTRACT_STATUSES = [
   "bozza",
   "in_attesa_firma",
   "firmato",
+  "in_attesa_attestazione",
   "registrato",
+  "rinnovato",
   "concluso",
   "annullato",
 ] as const;
+
+/** Steps of a signed contract: the rental is (or will be) running. Shared by every signed-contract check. */
+export const SIGNED_CONTRACT_STATUSES = ["firmato", "in_attesa_attestazione", "registrato", "rinnovato"] as const;
 
 /**
  * Groups shown as filter tabs on the owner's contract page, derived by the
@@ -78,6 +88,17 @@ export const OwnerContract = zod.object({
   registrationDeadline: IsoDate.nullable(),
   endedOn: IsoDate.nullable(),
   createdAt: zod.string(),
+  /** 4+4: end of the first term; endDate is the term running now (second term after the renewal). */
+  firstTerm: IsoDate.nullable(),
+  /** Real end after the tenant's withdrawal or the owner's notice (null = endDate). */
+  effectiveEnd: IsoDate.nullable(),
+  /** 4+4: the tenant communicated the withdrawal on this day. */
+  withdrawalOn: IsoDate.nullable(),
+  /** 4+4: the owner sent the notice of non-renewal on this day, for this art. 3 reason. */
+  noticeOn: IsoDate.nullable(),
+  noticeReason: zod.enum(ART3_REASONS).nullable(),
+  /** 4+4: last day the owner may still send the notice (null = not possible any more). */
+  noticeDeadline: IsoDate.nullable(),
   type: ContractTypeSchema,
   regime: RentRegimeSchema,
   origin: zod.enum(CONTRACT_ORIGINS),
@@ -111,15 +132,15 @@ export const ListOwnerContractsResponse = zod.object({
   today: IsoDate,
 });
 
-export const CreateOwnerContractBody = zod
-  .object({
-    conversationId: zod.number().int().positive(),
-    startDate: IsoDate,
-    endDate: IsoDate,
-    monthlyRent: zod.number().min(0).max(100_000),
-    deposit: zod.number().min(0).max(100_000).nullable().optional(),
-  })
-  .refine((body) => body.endDate > body.startDate, { message: "End date must be after start date", path: ["endDate"] });
+/**
+ * POST /admin/contracts: Roomly prepares the contract of an accepted request.
+ * Dates, rent and type come from the proposal both people accepted in the chat
+ * (never typed by the admin); only the deposit is written here.
+ */
+export const CreateOwnerContractBody = zod.object({
+  conversationId: zod.number().int().positive(),
+  deposit: zod.number().min(0).max(100_000).nullable().optional(),
+});
 
 export const UpdateOwnerContractStatusBody = zod.object({
   action: ContractActionSchema,
@@ -168,6 +189,15 @@ export const StudentContractDetails = zod.object({
   origin: zod.enum(CONTRACT_ORIGINS),
   /** The monthly rent is paid on Roomly (Roomly contracts after the move-in, imported ones with "Gestione Roomly"). */
   rentOnRoomly: zod.boolean(),
+  type: ContractTypeSchema,
+  /** 4+4: end of the first term. */
+  firstTerm: IsoDate.nullable(),
+  /** Real end after a withdrawal or the owner's notice (null = endDate). */
+  effectiveEnd: IsoDate.nullable(),
+  /** 4+4: day the student communicated the withdrawal. */
+  withdrawalOn: IsoDate.nullable(),
+  /** 4+4: the student may still communicate the withdrawal. */
+  canWithdraw: zod.boolean(),
 });
 
 /** One open rental of the student: a request still in play, or a live contract. */
@@ -187,6 +217,14 @@ export const StudentJourney = zod.object({
   coverage: zod.enum(COVERAGE_CHOICES).nullable(),
   /** What the student may choose for this room (only "cauzione" while the guarantee is not live). */
   coverageOptions: zod.array(zod.enum(COVERAGE_CHOICES)),
+  /** Dates and rent agreed (or being agreed) in the chat; null before the first proposal. */
+  proposal: ContractProposal.nullable(),
+  /** Transitorio studenti: the student's declaration (null = not sent yet or not needed). */
+  declaration: StudentDeclarationStatus.nullable(),
+  /** The student must send the declaration (or send it again after a refusal) before Roomly prepares the contract. */
+  declarationNeeded: zod.boolean(),
+  /** Transitorio ordinario with the student's need: the PDF proving it is still missing. */
+  needDocumentMissing: zod.boolean(),
   contract: StudentContractDetails.nullable(),
 });
 

@@ -39,6 +39,7 @@ import {
   OWNER_NO_SHOW_SUSPEND_AFTER,
   OwnerVisitSlotsResponse,
   PayContractBody,
+  SIGNED_CONTRACT_STATUSES,
   VISIT_NO_SHOW_REPORT_WINDOW_HOURS,
   VISIT_REMINDER_HOURS_BEFORE,
   VISIT_SLOT_MINUTES,
@@ -737,7 +738,7 @@ router.post(FLOW_ROUTE_PATHS.ME_CONTRACT_PAY, requireAuth, messageLimiter, async
     const returnUrl = `${appOrigin()}${STUDENT_CONTRACT_PAGE}`;
 
     if (body.data.kind === "firma") {
-      if (!["in_attesa_firma", "firmato", "registrato"].includes(contract.stato)) {
+      if (contract.stato !== "in_attesa_firma" && !(SIGNED_CONTRACT_STATUSES as readonly string[]).includes(contract.stato)) {
         return res.status(409).json({ error: "The contract is not ready to sign" });
       }
       const amounts = signingPayment(rent);

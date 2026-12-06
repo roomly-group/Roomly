@@ -11,6 +11,7 @@ import {
   ONBOARDING_OPTIONS,
   VERIFICATION_REJECTION_REASONS,
   type VerificationRejectionReason,
+  SIGNED_CONTRACT_STATUSES,
 } from "@workspace/api-zod";
 import { errorForLog, logger } from "../lib/logger.js";
 
@@ -119,12 +120,12 @@ router.get(API_ROUTE_PATHS.ADMIN_STATS, requireAuth, requireAdmin, async (_req, 
       supabaseAdmin
         .from("contratti")
         .select("id, firmato_il, data_inizio, stanza:stanza_id(titolo), proprietario:proprietario_id(nome_utente, nome, cognome), studente:studente_id(nome_utente, nome, cognome)")
-        .eq("stato", "firmato")
+        .in("stato", ["firmato", "in_attesa_attestazione"])
         .not("firmato_il", "is", null),
       supabaseAdmin
         .from("contratti")
         .select("canone_mensile")
-        .in("stato", ["firmato", "registrato"])
+        .in("stato", [...SIGNED_CONTRACT_STATUSES])
         .gte("data_fine", today),
       supabaseAdmin
         .from(VERIFICATION_TABLE)

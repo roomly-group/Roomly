@@ -45,6 +45,7 @@ import {
   effectiveDepositMode,
   type ListingDepositMode,
   type ListingVerificationStatus,
+  SIGNED_CONTRACT_STATUSES,
 } from "@workspace/api-zod";
 import { errorForLog, logger } from "../lib/logger.js";
 
@@ -903,7 +904,7 @@ router.get(API_ROUTE_PATHS.OWNER_LISTING_BY_ID, requireAuth, async (req: Request
         .from("contratti")
         .select("id", { count: "exact", head: true })
         .eq("stanza_id", id)
-        .in("stato", ["firmato", "registrato"]);
+        .in("stato", [...SIGNED_CONTRACT_STATUSES]);
       if (signedError) throw signedError;
       if ((signedCount ?? 0) > 0) {
         return res.status(409).json({ error: "Room has a signed contract", code: "has_signed_contract" });

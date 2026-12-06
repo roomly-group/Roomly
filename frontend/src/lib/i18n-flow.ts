@@ -8,7 +8,7 @@ export const flowTranslations = {
   en: {
     'contracts.nextDraft': 'Roomly is preparing it',
     'contracts.nextRegister': 'Roomly registers it by {date}',
-    'contracts.footnote': 'Temporary contracts for university students (L. 431/1998, art. 5). Roomly prepares the contract and registers it with the Agenzia delle Entrate: here you follow every step.',
+    'contracts.footnote': "Rental contracts in Naples under L. 431/1998: temporary for students, temporary and 4+4. Here you follow every step, from signing to handing back the keys.",
     'contracts.candidatesText': 'Roomly is preparing their contracts: you will see them here as soon as they are ready.',
     'contracts.emptyText': "When you accept a student's request, Roomly prepares the contract and it shows up here.",
     'flow.ownerRoomlyHandles': 'Roomly prepares the contract, collects the signature and registers it with the Agenzia delle Entrate. The deposit is paid straight to you.',
@@ -84,7 +84,7 @@ export const flowTranslations = {
   it: {
     'contracts.nextDraft': 'Roomly lo sta preparando',
     'contracts.nextRegister': 'Roomly lo registra entro il {date}',
-    'contracts.footnote': "Contratti transitori per studenti universitari (L. 431/1998, art. 5). Roomly prepara il contratto e lo registra all'Agenzia delle Entrate: qui segui ogni passaggio.",
+    'contracts.footnote': "Contratti di affitto a Napoli secondo la L. 431/1998: transitori per studenti, transitori e 4+4. Qui segui ogni passaggio, dalla firma alla riconsegna delle chiavi.",
     'contracts.candidatesText': 'Roomly sta preparando i loro contratti: li vedi qui appena sono pronti.',
     'contracts.emptyText': 'Quando accetti la richiesta di uno studente, Roomly prepara il contratto e lo trovi qui.',
     'flow.ownerRoomlyHandles': "Roomly prepara il contratto, raccoglie la firma e lo registra all'Agenzia delle Entrate. La cauzione la ricevi direttamente tu.",
@@ -160,7 +160,7 @@ export const flowTranslations = {
   es: {
     'contracts.nextDraft': 'Roomly lo está preparando',
     'contracts.nextRegister': 'Roomly lo registra antes del {date}',
-    'contracts.footnote': 'Contratos temporales para estudiantes universitarios (L. 431/1998, art. 5). Roomly prepara el contrato y lo registra en la Agenzia delle Entrate: aquí sigues cada paso.',
+    'contracts.footnote': "Contratos de alquiler en Nápoles según la L. 431/1998: temporales para estudiantes, temporales y 4+4. Aquí sigues cada paso, de la firma a la entrega de llaves.",
     'contracts.candidatesText': 'Roomly está preparando sus contratos: los verás aquí en cuanto estén listos.',
     'contracts.emptyText': 'Cuando aceptes la solicitud de un estudiante, Roomly prepara el contrato y aparece aquí.',
     'flow.ownerRoomlyHandles': 'Roomly prepara el contrato, recoge la firma y lo registra en la Agenzia delle Entrate. La fianza la recibes tú directamente.',
@@ -207,7 +207,7 @@ export const flowTranslations = {
   fr: {
     'contracts.nextDraft': 'Roomly le prépare',
     'contracts.nextRegister': "Roomly l'enregistre avant le {date}",
-    'contracts.footnote': "Contrats temporaires pour étudiants universitaires (L. 431/1998, art. 5). Roomly prépare le contrat et l'enregistre auprès de l'Agenzia delle Entrate : ici tu suis chaque étape.",
+    'contracts.footnote': "Contrats de location à Naples selon la L. 431/1998 : temporaires pour étudiants, temporaires et 4+4. Ici tu suis chaque étape, de la signature à la remise des clés.",
     'contracts.candidatesText': 'Roomly prépare leurs contrats : tu les verras ici dès qu’ils seront prêts.',
     'contracts.emptyText': "Quand tu acceptes la demande d'un étudiant, Roomly prépare le contrat et il apparaît ici.",
     'flow.ownerRoomlyHandles': "Roomly prépare le contrat, recueille la signature et l'enregistre auprès de l'Agenzia delle Entrate. La caution t'est versée directement.",
@@ -254,7 +254,7 @@ export const flowTranslations = {
   de: {
     'contracts.nextDraft': 'Roomly bereitet ihn vor',
     'contracts.nextRegister': 'Roomly registriert ihn bis {date}',
-    'contracts.footnote': 'Befristete Verträge für Studierende (L. 431/1998, Art. 5). Roomly bereitet den Vertrag vor und registriert ihn bei der Agenzia delle Entrate: Hier verfolgst du jeden Schritt.',
+    'contracts.footnote': "Mietverträge in Neapel nach G. 431/1998: befristet für Studierende, befristet und 4+4. Hier verfolgst du jeden Schritt, von der Unterschrift bis zur Schlüsselrückgabe.",
     'contracts.candidatesText': 'Roomly bereitet ihre Verträge vor: Du siehst sie hier, sobald sie fertig sind.',
     'contracts.emptyText': 'Wenn du die Anfrage einer Person annimmst, bereitet Roomly den Vertrag vor und er erscheint hier.',
     'flow.ownerRoomlyHandles': 'Roomly bereitet den Vertrag vor, holt die Unterschrift ein und registriert ihn bei der Agenzia delle Entrate. Die Kaution erhältst du direkt.',
@@ -301,7 +301,7 @@ export const flowTranslations = {
   pt: {
     'contracts.nextDraft': 'A Roomly está a prepará-lo',
     'contracts.nextRegister': 'A Roomly regista-o até {date}',
-    'contracts.footnote': 'Contratos temporários para estudantes universitários (L. 431/1998, art. 5). A Roomly prepara o contrato e regista-o na Agenzia delle Entrate: aqui acompanhas cada passo.',
+    'contracts.footnote': "Contratos de arrendamento em Nápoles segundo a L. 431/1998: temporários para estudantes, temporários e 4+4. Aqui acompanhas cada passo, da assinatura à entrega das chaves.",
     'contracts.candidatesText': 'A Roomly está a preparar os contratos: vais vê-los aqui assim que estiverem prontos.',
     'contracts.emptyText': 'Quando aceitas o pedido de um estudante, a Roomly prepara o contrato e ele aparece aqui.',
     'flow.ownerRoomlyHandles': 'A Roomly prepara o contrato, recolhe a assinatura e regista-o na Agenzia delle Entrate. A caução é paga diretamente a ti.',

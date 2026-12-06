@@ -5,6 +5,7 @@ import { logger } from "./lib/logger.js";
 import { scheduleVerificationPurge } from "./lib/verification.js";
 import { scheduleVisitJob } from "./routes/flow.js";
 import { scheduleContractFilesJob } from "./routes/contract-import.js";
+import { scheduleContractTermsJob } from "./routes/native-flow.js";
 
 const rawPort = process.env["PORT"];
 
@@ -33,4 +34,6 @@ app.listen(port, (err) => {
   scheduleVisitJob();
   // Unused import files after a day, contract files 10 years after the end (routes/contract-import.ts).
   scheduleContractFilesJob();
+  // 4+4 contracts renewed by law at their first term (routes/native-flow.ts).
+  scheduleContractTermsJob();
 });

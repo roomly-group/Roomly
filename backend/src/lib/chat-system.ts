@@ -9,6 +9,7 @@ export const CONTRACT_SYSTEM_MESSAGES = {
   prepared: "Contratto preparato da Roomly",
   toSign: "Contratto pronto da firmare",
   signed: "Contratto firmato",
+  signedAwaitingAttestation: "Contratto firmato: Roomly richiede l'attestazione di rispondenza, poi lo registra",
   registered: "Contratto registrato all'Agenzia delle Entrate da Roomly",
   paid: "Quota d'ingresso e primo mese pagati: il primo mese resta protetto da Roomly fino all'ingresso",
   movedIn: "Ingresso in stanza confermato",

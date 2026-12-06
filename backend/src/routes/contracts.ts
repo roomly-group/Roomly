@@ -13,6 +13,7 @@ import {
   CONTRACT_REGISTRATION_DEADLINE_DAYS,
   CreateOwnerContractBody,
   ListOwnerContractsResponse,
+  SIGNED_CONTRACT_STATUSES,
   STUDENT_OPEN_REQUEST_STATUSES,
   StudentContractOverviewResponse,
   UpdateOwnerContractStatusBody,
@@ -24,6 +25,8 @@ import {
   type ContractType,
   type ImportStatus,
   type RentRegime,
+  type Art3Reason,
+  ownerNoticeDeadline,
 } from "@workspace/api-zod";
 import {
   AdminContractsResponse,
@@ -36,6 +39,14 @@ import { errorForLog, logger } from "../lib/logger.js";
 import { CONTRACT_SYSTEM_MESSAGES, postSystemMessage } from "../lib/chat-system.js";
 import { guaranteeApproved } from "../lib/guarantee.js";
 import { stripeEnabled, transferToOwner } from "../lib/stripe.js";
+import {
+  DOCUMENTS_TABLE,
+  contractBlockedReason,
+  loadRequestFlowState,
+  loadRequestFlowStates,
+  toDeclarationStatus,
+  toProposal,
+} from "../lib/contract-flow.js";
 
 // ===================== CONFIGURATION =====================
 
@@ -49,8 +60,12 @@ const STUDENT_JOURNEYS_LIMIT = 20 as const;
 const STUDENT_PAST_CONTRACTS_LIMIT = 20 as const;
 /** Name shown when the owner's profile has no name (e.g. the account was deleted). */
 const OWNER_FALLBACK_NAME = "Proprietario" as const;
-/** Contract steps that are signed: the rental is (or will be) running. */
-const SIGNED_CONTRACT_STATUSES: readonly ContractStatus[] = ["firmato", "registrato"];
+/** Signed steps (shared list in api-zod), typed for `.includes` on a ContractStatus. */
+const SIGNED_STATUSES: readonly ContractStatus[] = SIGNED_CONTRACT_STATUSES;
+/** Signed, still waiting for the registration (with the 30-day deadline). */
+const TO_REGISTER_STATUSES: readonly ContractStatus[] = ["firmato", "in_attesa_attestazione"];
+/** Every step of a contract that is not over: shown on Roomly's desk. */
+const ADMIN_LIVE_STATUSES: readonly ContractStatus[] = ["bozza", "in_attesa_firma", ...SIGNED_CONTRACT_STATUSES];
 /** Order of the student's open rentals: the most advanced one is shown first. */
 const STAGE_PRIORITY: Record<StudentContractStage, number> = { stay: 0, move_in: 1, sign: 2, request: 3 };
 /** Most rows on each list of Roomly's contract desk. */
@@ -95,6 +110,11 @@ type ContractRow = {
   metodo_pagamento: "stripe" | "bonifico" | "contanti" | null;
   inquilino_nome: string | null;
   inquilino_cognome: string | null;
+  prima_scadenza: string | null;
+  data_fine_effettiva: string | null;
+  recesso_comunicato_il: string | null;
+  disdetta_il: string | null;
+  disdetta_motivo: Art3Reason | null;
   stanza?: RoomRow;
   studente?: PersonRow;
 };
@@ -123,6 +143,11 @@ const CONTRACT_SELECT = `
   metodo_pagamento,
   inquilino_nome,
   inquilino_cognome,
+  prima_scadenza,
+  data_fine_effettiva,
+  recesso_comunicato_il,
+  disdetta_il,
+  disdetta_motivo,
   stanza:stanza_id(titolo, indirizzo, citta),
   studente:studente_id(nome_utente, nome, cognome, foto_profilo, corso_di_studio, universita:universita_id(nome))
 `;
@@ -165,17 +190,29 @@ const roomAddress = (room: RoomRow | undefined) =>
 
 /** Registration is due 30 days after signing or the start date, whichever comes first. */
 const registrationDeadlineOf = (row: Pick<ContractRow, "stato" | "firmato_il" | "data_inizio">) => {
-  if (row.stato !== "firmato" || !row.firmato_il) return null;
+  if (!TO_REGISTER_STATUSES.includes(row.stato) || !row.firmato_il) return null;
   const from = row.firmato_il < row.data_inizio ? row.firmato_il : row.data_inizio;
   return addDays(from, CONTRACT_REGISTRATION_DEADLINE_DAYS);
 };
 
-const groupOf = (row: Pick<ContractRow, "stato" | "data_fine">, today: string): ContractGroup => {
+/** Last day of the tenancy: the real end after a withdrawal or notice (4+4), otherwise the current term. */
+const endOf = (row: { data_fine: string; data_fine_effettiva?: string | null }) => row.data_fine_effettiva ?? row.data_fine;
+
+const groupOf = (row: Pick<ContractRow, "stato" | "data_fine" | "data_fine_effettiva">, today: string): ContractGroup => {
   if (row.stato === "bozza" || row.stato === "in_attesa_firma") return "to_sign";
   if (row.stato === "concluso" || row.stato === "annullato") return "ended";
-  if (row.data_fine < today) return "ended";
-  if (row.data_fine <= addDays(today, CONTRACT_EXPIRING_WINDOW_DAYS)) return "expiring";
+  const end = endOf(row);
+  if (end < today) return "ended";
+  if (end <= addDays(today, CONTRACT_EXPIRING_WINDOW_DAYS)) return "expiring";
   return "active";
+};
+
+/** 4+4 before the renewal, no notice or withdrawal yet: last day the owner may still send the notice. */
+const noticeDeadlineOf = (row: ContractRow, today: string) => {
+  if (row.tipo !== "libero_4_4" || !row.prima_scadenza || row.disdetta_il || row.recesso_comunicato_il) return null;
+  if (row.stato !== "firmato" && row.stato !== "registrato") return null;
+  const deadline = ownerNoticeDeadline(row.prima_scadenza);
+  return deadline >= today ? deadline : null;
 };
 
 /**
@@ -208,6 +245,12 @@ const toContract = (row: ContractRow, today: string, studentPhotoUrls?: Map<stri
   registrationDeadline: registrationDeadlineOf(row),
   endedOn: row.concluso_il,
   createdAt: row.created_at,
+  firstTerm: row.prima_scadenza,
+  effectiveEnd: row.data_fine_effettiva,
+  withdrawalOn: row.recesso_comunicato_il,
+  noticeOn: row.disdetta_il,
+  noticeReason: row.disdetta_motivo,
+  noticeDeadline: noticeDeadlineOf(row, today),
   type: row.tipo,
   regime: row.regime_canone,
   origin: row.origine,
@@ -331,7 +374,9 @@ router.get(API_ROUTE_PATHS.OWNER_CONTRACTS_EXPORT, requireAuth, requireOwnerAcco
       bozza: "Bozza",
       in_attesa_firma: "In attesa di firma",
       firmato: "Firmato, da registrare",
+      in_attesa_attestazione: "Firmato, in attesa di attestazione",
       registrato: "Registrato",
+      rinnovato: "Rinnovato",
       concluso: "Concluso",
       annullato: "Annullato",
     };
@@ -364,7 +409,7 @@ router.get(API_ROUTE_PATHS.OWNER_CONTRACTS_EXPORT, requireAuth, requireOwnerAcco
         contract.roomAddress,
         contract.studentName,
         contract.startDate,
-        contract.endDate,
+        contract.effectiveEnd ?? contract.endDate,
         contract.months,
         money(contract.monthlyRent),
         money(contract.deposit),
@@ -388,9 +433,13 @@ router.get(API_ROUTE_PATHS.OWNER_CONTRACTS_EXPORT, requireAuth, requireOwnerAcco
 });
 
 /**
- * POST /api/admin/contracts
- * Roomly prepares the contract from an accepted request once the student
- * chose deposit or guarantee ("Contratto preparato da Roomly").
+ * POST /api/admin/contracts { conversationId, deposit }
+ * Roomly prepares the contract from an accepted request ("Contratto preparato
+ * da Roomly"). Dates, rent and type come from the proposal both people
+ * accepted in the chat, never typed here. It is refused until the student
+ * chose deposit or guarantee and the documents the type needs are in:
+ * the approved declaration (transitorio studenti) or the need PDF
+ * (transitorio ordinario).
  */
 router.post(FLOW_ROUTE_PATHS.ADMIN_CONTRACT_CREATE, requireAuth, requireAdmin, messageLimiter, async (req, res) => {
   const body = CreateOwnerContractBody.safeParse(req.body);
@@ -399,7 +448,7 @@ router.post(FLOW_ROUTE_PATHS.ADMIN_CONTRACT_CREATE, requireAuth, requireAdmin, m
   try {
     const { data: conversation, error: conversationError } = await supabaseAdmin
       .from("conversazioni")
-      .select("id, stanza_id, studente_id, stato_richiesta, copertura, stanza:stanza_id(proprietario_id)")
+      .select("id, stanza_id, studente_id, stato_richiesta, copertura, stanza:stanza_id(proprietario_id, regime_canone)")
       .eq("id", body.data.conversationId)
       .maybeSingle();
     if (conversationError) throw conversationError;
@@ -409,16 +458,21 @@ router.post(FLOW_ROUTE_PATHS.ADMIN_CONTRACT_CREATE, requireAuth, requireAdmin, m
       studente_id: string | null;
       stato_richiesta: string;
       copertura: CoverageChoice | null;
-      stanza: { proprietario_id: string } | null;
+      stanza: { proprietario_id: string; regime_canone: RentRegime } | null;
     } | null;
     if (!request?.stanza || !request.studente_id) return res.status(404).json({ error: "Request not found" });
     if (request.stato_richiesta !== "accettata") return res.status(409).json({ error: "Request is not accepted" });
-    if (!request.copertura) return res.status(409).json({ error: "The student has not chosen deposit or guarantee yet" });
+
+    const state = await loadRequestFlowState(request.id);
+    const blocked = contractBlockedReason(state, request.copertura != null);
+    if (blocked) return res.status(409).json({ error: "The contract cannot be prepared yet", code: blocked });
+    const proposal = state.accepted!;
     // One running rental per student: no new contract while another is active.
     if (await studentHasActiveContract(request.studente_id)) {
       return res.status(409).json({ error: ACTIVE_CONTRACT_ERROR });
     }
 
+    const type = proposal.tipo_derivato;
     const { data, error } = await supabaseAdmin
       .from("contratti")
       .insert({
@@ -426,9 +480,20 @@ router.post(FLOW_ROUTE_PATHS.ADMIN_CONTRACT_CREATE, requireAuth, requireAdmin, m
         proprietario_id: request.stanza.proprietario_id,
         studente_id: request.studente_id,
         conversazione_id: request.id,
-        data_inizio: body.data.startDate,
-        data_fine: body.data.endDate,
-        canone_mensile: body.data.monthlyRent,
+        proposta_id: proposal.id,
+        tipo: type,
+        regime_canone: type === "libero_4_4" ? "libero" : "concordato",
+        data_inizio: proposal.data_inizio,
+        data_fine: proposal.data_fine,
+        // 4+4: the accepted end date is the first term.
+        prima_scadenza: type === "libero_4_4" ? proposal.data_fine : null,
+        canone_mensile: Number(proposal.canone_mensile),
+        esigenza_parte: proposal.esigenza_parte,
+        esigenza_motivo: proposal.esigenza_motivo,
+        esigenza_dettaglio: proposal.esigenza_dettaglio,
+        // Student contract: residence and university come from the approved declaration.
+        inquilino_comune_residenza: type === "transitorio_studenti" ? state.declaration?.comune_residenza ?? null : null,
+        inquilino_universita: type === "transitorio_studenti" ? state.declaration?.universita ?? null : null,
         // With the guarantee there is no deposit.
         deposito: request.copertura === "garanzia" ? null : body.data.deposit ?? null,
       })
@@ -441,6 +506,13 @@ router.post(FLOW_ROUTE_PATHS.ADMIN_CONTRACT_CREATE, requireAuth, requireAdmin, m
       }
       throw error;
     }
+    // The request's PDFs (need, enrolment certificate) now belong to the contract (kept with it).
+    const { error: documentsError } = await supabaseAdmin
+      .from(DOCUMENTS_TABLE)
+      .update({ contratto_id: data.id })
+      .eq("conversazione_id", request.id)
+      .is("contratto_id", null);
+    if (documentsError) logger.error({ error: errorForLog(documentsError) }, "Contract created but its request documents were not linked");
     await postSystemMessage(request.id, null, CONTRACT_SYSTEM_MESSAGES.prepared);
     return res.status(201).json({ id: data.id });
   } catch (error) {
@@ -456,11 +528,21 @@ router.post(FLOW_ROUTE_PATHS.ADMIN_CONTRACT_CREATE, requireAuth, requireAdmin, m
  */
 const TRANSITIONS: Record<z.infer<typeof UpdateOwnerContractStatusBody>["action"], { from: ContractStatus[]; to: ContractStatus }> = {
   send_for_signature: { from: ["bozza"], to: "in_attesa_firma" },
+  // A canone concordato contract of the new flow waits for the attestazione first (see signedStepOf).
   mark_signed: { from: ["bozza", "in_attesa_firma"], to: "firmato" },
   mark_registered: { from: ["firmato"], to: "registrato" },
-  mark_ended: { from: ["firmato", "registrato"], to: "concluso" },
+  mark_ended: { from: [...SIGNED_CONTRACT_STATUSES], to: "concluso" },
   cancel: { from: ["bozza", "in_attesa_firma"], to: "annullato" },
 };
+
+/**
+ * Step after the signature: canone concordato contracts prepared from an
+ * accepted proposal wait for the attestazione di rispondenza (uploaded by
+ * Roomly, routes/native-flow.ts). Contracts made before this flow and 4+4
+ * contracts go straight to "firmato".
+ */
+const signedStepOf = (contract: { tipo: ContractType; proposta_id: number | null }): ContractStatus =>
+  contract.proposta_id != null && contract.tipo !== "libero_4_4" ? "in_attesa_attestazione" : "firmato";
 
 /** System message posted in the chat for each step, so both people see it. */
 const TRANSITION_MESSAGES: Partial<Record<keyof typeof TRANSITIONS, string>> = {
@@ -496,11 +578,12 @@ router.post(FLOW_ROUTE_PATHS.ADMIN_CONTRACT_STATUS, requireAuth, requireAdmin, m
   try {
     const { data: contract, error: contractError } = await supabaseAdmin
       .from("contratti")
-      .select("studente_id, proprietario_id, conversazione_id")
+      .select("studente_id, proprietario_id, conversazione_id, tipo, proposta_id")
       .eq("id", id.data)
       .maybeSingle();
     if (contractError) throw contractError;
     if (!contract) return res.status(404).json({ error: "Contract not found" });
+    if (action === "mark_signed") update.stato = signedStepOf(contract as { tipo: ContractType; proposta_id: number | null });
     // Signing makes the contract active: the student must not have another one running.
     if (action === "mark_signed" && contract.studente_id && (await studentHasActiveContract(contract.studente_id, id.data))) {
       return res.status(409).json({ error: ACTIVE_CONTRACT_ERROR });
@@ -523,7 +606,8 @@ router.post(FLOW_ROUTE_PATHS.ADMIN_CONTRACT_STATUS, requireAuth, requireAdmin, m
         logger.error({ error: errorForLog(releaseError) }, "Contract ended but the room could not be freed");
       }
     }
-    const message = TRANSITION_MESSAGES[action];
+    const message =
+      action === "mark_signed" && update.stato === "in_attesa_attestazione" ? CONTRACT_SYSTEM_MESSAGES.signedAwaitingAttestation : TRANSITION_MESSAGES[action];
     if (message && contract.conversazione_id != null) await postSystemMessage(contract.conversazione_id, null, message);
     return res.json({ success: true });
   } catch (error) {
@@ -554,7 +638,7 @@ router.post(FLOW_ROUTE_PATHS.ADMIN_CONTRACT_MOVE_IN, requireAuth, requireAdmin, 
       proprietario: { stripe_account_id: string | null } | null;
     } | null;
     if (!row) return res.status(404).json({ error: "Contract not found" });
-    if (!SIGNED_CONTRACT_STATUSES.includes(row.stato)) return res.status(409).json({ error: "Contract is not signed" });
+    if (!SIGNED_STATUSES.includes(row.stato)) return res.status(409).json({ error: "Contract is not signed" });
     if (row.ingresso_confermato_il) return res.status(409).json({ error: "Move-in already confirmed" });
 
     const { data: payment, error: paymentError } = await supabaseAdmin
@@ -605,7 +689,7 @@ router.get(FLOW_ROUTE_PATHS.ADMIN_CONTRACTS, requireAuth, requireAdmin, async (_
         .from("conversazioni")
         .select(`
           id, copertura,
-          stanza:stanza_id(titolo, indirizzo, citta, prezzo, disponibile_da, disponibile_a, proprietario:proprietario_id(nome_utente, nome, cognome)),
+          stanza:stanza_id(titolo, indirizzo, citta, proprietario:proprietario_id(nome_utente, nome, cognome)),
           studente:studente_id(nome_utente, nome, cognome)
         `)
         .eq("stato_richiesta", "accettata")
@@ -615,11 +699,12 @@ router.get(FLOW_ROUTE_PATHS.ADMIN_CONTRACTS, requireAuth, requireAdmin, async (_
         .from("contratti")
         .select(`
           id, conversazione_id, stato, data_inizio, data_fine, canone_mensile, ingresso_confermato_il,
+          tipo, regime_canone, data_fine_effettiva, recesso_comunicato_il, disdetta_il, disdetta_motivo,
           stanza:stanza_id(titolo),
           studente:studente_id(nome_utente, nome, cognome),
           proprietario:proprietario_id(nome_utente, nome, cognome)
         `)
-        .in("stato", ["bozza", "in_attesa_firma", "firmato", "registrato"])
+        .in("stato", [...ADMIN_LIVE_STATUSES])
         // Imported contracts skip signing and move-in: they are reviewed in their own list.
         .eq("origine", "roomly")
         .order("data_inizio", { ascending: true })
@@ -638,6 +723,12 @@ router.get(FLOW_ROUTE_PATHS.ADMIN_CONTRACTS, requireAuth, requireAdmin, async (_
       data_fine: string;
       canone_mensile: number | string;
       ingresso_confermato_il: string | null;
+      tipo: ContractType;
+      regime_canone: RentRegime;
+      data_fine_effettiva: string | null;
+      recesso_comunicato_il: string | null;
+      disdetta_il: string | null;
+      disdetta_motivo: string | null;
       stanza: RoomRow;
       studente: PersonRow;
       proprietario: PersonRow;
@@ -645,33 +736,35 @@ router.get(FLOW_ROUTE_PATHS.ADMIN_CONTRACTS, requireAuth, requireAdmin, async (_
     type AdminRequestRow = {
       id: number;
       copertura: CoverageChoice | null;
-      stanza: (RoomRow & {
-        prezzo?: number | string | null;
-        disponibile_da?: string | null;
-        disponibile_a?: string | null;
-        proprietario?: PersonRow;
-      }) | null;
+      stanza: (RoomRow & { proprietario?: PersonRow }) | null;
       studente: PersonRow;
     };
     const contracts = (contractsResult.data ?? []) as unknown as AdminContractRow[];
     const withContract = new Set(contracts.map((row) => row.conversazione_id));
     const paid = new Set((paymentsResult.data ?? []).map((row) => row.contratto_id as number));
+    const waiting = ((requestsResult.data ?? []) as unknown as AdminRequestRow[]).filter((row) => !withContract.has(row.id));
+    // Proposals, declarations and PDFs of every waiting request in three queries.
+    const flowStates = await loadRequestFlowStates(waiting.map((row) => row.id));
 
     return res.json(
       AdminContractsResponse.parse({
-        requests: ((requestsResult.data ?? []) as unknown as AdminRequestRow[])
-          .filter((row) => !withContract.has(row.id))
-          .map((row) => ({
+        requests: waiting.map((row) => {
+          const state = flowStates.get(row.id);
+          return {
             conversationId: row.id,
             roomTitle: row.stanza?.titolo ?? "",
             roomAddress: roomAddress(row.stanza),
             studentName: displayName(row.studente),
             ownerName: displayName(row.stanza?.proprietario, OWNER_FALLBACK_NAME),
             coverage: row.copertura,
-            suggestedMonthlyRent: Number(row.stanza?.prezzo ?? 0),
-            suggestedStartDate: row.stanza?.disponibile_da ?? null,
-            suggestedEndDate: row.stanza?.disponibile_a ?? null,
-          })),
+            proposal: state?.accepted ? toProposal(state.accepted, null) : null,
+            declaration: state?.declaration ? toDeclarationStatus(state.declaration) : null,
+            documents: (state?.documents ?? []).map((doc) => ({ id: doc.id, kind: doc.tipo, createdAt: doc.created_at })),
+            blockedReason: state
+              ? contractBlockedReason(state, row.copertura != null)
+              : row.copertura ? "proposal_missing" : "coverage_missing",
+          };
+        }),
         contracts: contracts.map((row) => ({
           id: row.id,
           status: row.stato,
@@ -683,6 +776,12 @@ router.get(FLOW_ROUTE_PATHS.ADMIN_CONTRACTS, requireAuth, requireAdmin, async (_
           monthlyRent: Number(row.canone_mensile),
           signingPaid: paid.has(row.id),
           movedInOn: row.ingresso_confermato_il,
+          type: row.tipo,
+          regime: row.regime_canone,
+          effectiveEnd: row.data_fine_effettiva,
+          withdrawalOn: row.recesso_comunicato_il,
+          noticeOn: row.disdetta_il,
+          noticeReason: row.disdetta_motivo,
         })),
         paymentsEnabled: stripeEnabled(),
       }),
@@ -710,6 +809,10 @@ type StudentContractRow = {
   ingresso_confermato_il: string | null;
   origine: "roomly" | "importato";
   gestione: boolean;
+  tipo: ContractType;
+  prima_scadenza: string | null;
+  data_fine_effettiva: string | null;
+  recesso_comunicato_il: string | null;
   stanza?: RoomRow & { garanzia_modalita?: ListingDepositMode | null };
   proprietario?: PersonRow;
 };
@@ -741,6 +844,10 @@ const STUDENT_CONTRACT_SELECT = `
   ingresso_confermato_il,
   origine,
   gestione,
+  tipo,
+  prima_scadenza,
+  data_fine_effettiva,
+  recesso_comunicato_il,
   stanza:stanza_id(titolo, indirizzo, citta, garanzia_modalita),
   proprietario:proprietario_id(nome_utente, nome, cognome, foto_profilo)
 `;
@@ -789,11 +896,11 @@ async function linkImportedContracts(userId: string, email: string | undefined) 
 
 /** Signed and over: ended by the owner, or past its end date. */
 const isPastContract = (row: StudentContractRow, today: string) =>
-  row.stato === "concluso" || (SIGNED_CONTRACT_STATUSES.includes(row.stato) && row.data_fine < today);
+  row.stato === "concluso" || (SIGNED_STATUSES.includes(row.stato) && endOf(row) < today);
 
 /** Stage of a live contract: to sign, waiting for the move-in day, or running. */
 const contractStage = (row: StudentContractRow, today: string): StudentContractStage => {
-  if (!SIGNED_CONTRACT_STATUSES.includes(row.stato)) return "sign";
+  if (!SIGNED_STATUSES.includes(row.stato)) return "sign";
   return today <= row.data_inizio ? "move_in" : "stay";
 };
 
@@ -858,6 +965,29 @@ router.get(API_ROUTE_PATHS.ME_CONTRACT, requireAuth, chatReadLimiter, async (req
     ]);
     if (paymentsResult.error) throw paymentsResult.error;
     const verified = new Map(verifiedEntries);
+    // Proposals, declaration and PDFs of every open request in three queries.
+    const flowStates = await loadRequestFlowStates([
+      ...requests.map((row) => row.id),
+      ...contracts.map((row) => row.conversazione_id).filter((id): id is number => id != null),
+    ]);
+    /** Fase B fields of a journey: agreed (or proposed) terms and what the student still has to send. */
+    const flowOf = (conversationId: number | null, hasContract: boolean) => {
+      const state = conversationId != null ? flowStates.get(conversationId) : undefined;
+      const accepted = state?.accepted ?? null;
+      const declaration = state?.declaration ?? null;
+      const shown = (hasContract ? null : state?.pending) ?? accepted;
+      return {
+        proposal: shown ? toProposal(shown, "studente") : null,
+        declaration: declaration ? toDeclarationStatus(declaration) : null,
+        declarationNeeded:
+          !hasContract && accepted?.tipo_derivato === "transitorio_studenti" && (!declaration || declaration.stato === "rifiutata"),
+        needDocumentMissing:
+          !hasContract &&
+          accepted?.tipo_derivato === "transitorio_ordinario" &&
+          accepted.esigenza_parte === "conduttore" &&
+          !(state?.documents ?? []).some((doc) => doc.tipo === "esigenza"),
+      };
+    };
     const signingPaid = new Set((paymentsResult.data ?? []).map((row) => row.contratto_id as number));
 
     // Owner photos: foto_profilo is a path in the private bucket, so it is
@@ -889,6 +1019,7 @@ router.get(API_ROUTE_PATHS.ME_CONTRACT, requireAuth, chatReadLimiter, async (req
           ownerVerified: verified.get(row.proprietario_id) ?? false,
           coverage: request?.copertura ?? null,
           coverageOptions: coverageOptionsFor(row.stanza?.garanzia_modalita, preApproved),
+          ...flowOf(row.conversazione_id, true),
           contract: {
             id: row.id,
             status: row.stato,
@@ -906,6 +1037,11 @@ router.get(API_ROUTE_PATHS.ME_CONTRACT, requireAuth, chatReadLimiter, async (req
             origin: row.origine,
             // Imported: only with "Gestione Roomly". Roomly contracts: after the move-in.
             rentOnRoomly: row.origine === "importato" ? row.gestione : row.ingresso_confermato_il != null,
+            type: row.tipo,
+            firstTerm: row.prima_scadenza,
+            effectiveEnd: row.data_fine_effettiva,
+            withdrawalOn: row.recesso_comunicato_il,
+            canWithdraw: row.tipo === "libero_4_4" && SIGNED_STATUSES.includes(row.stato) && !row.recesso_comunicato_il,
           },
         };
       });
@@ -926,6 +1062,7 @@ router.get(API_ROUTE_PATHS.ME_CONTRACT, requireAuth, chatReadLimiter, async (req
         ownerVerified: row.stanza?.proprietario_id ? verified.get(row.stanza.proprietario_id) ?? false : false,
         coverage: row.copertura,
         coverageOptions: coverageOptionsFor(row.stanza?.garanzia_modalita, preApproved),
+        ...flowOf(row.id, false),
         contract: null,
       }));
 
@@ -943,7 +1080,7 @@ router.get(API_ROUTE_PATHS.ME_CONTRACT, requireAuth, chatReadLimiter, async (req
         roomTitle: row.stanza?.titolo ?? "",
         roomAddress: roomAddress(row.stanza),
         startDate: row.data_inizio,
-        endDate: row.data_fine,
+        endDate: endOf(row),
         endedOn: row.concluso_il,
       }));
 

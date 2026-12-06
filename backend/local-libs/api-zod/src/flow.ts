@@ -1,4 +1,6 @@
 import * as zod from "zod";
+import { ContractTypeSchema, RentRegimeSchema } from "./concordato-napoli";
+import { CONTRACT_BLOCKED_REASONS, ContractProposal, StudentDeclarationStatus } from "./native-flow";
 
 // The MVP rental flow (migration 024): deposit/guarantee, Roomly check visit,
 // guarantee pre-approval, room visits, entry fee and payments. Shared by the
@@ -235,9 +237,14 @@ export const AdminContractRequest = zod.object({
   studentName: zod.string(),
   ownerName: zod.string(),
   coverage: zod.enum(COVERAGE_CHOICES).nullable(),
-  suggestedMonthlyRent: zod.number(),
-  suggestedStartDate: zod.string().nullable(),
-  suggestedEndDate: zod.string().nullable(),
+  /** The proposal both people accepted in the chat: dates, rent and type of the contract. */
+  proposal: ContractProposal.nullable(),
+  /** Transitorio studenti: the latest declaration of the student. */
+  declaration: StudentDeclarationStatus.nullable(),
+  /** PDFs of the request (need, enrolment) the admin can open. */
+  documents: zod.array(zod.object({ id: zod.number(), kind: zod.string(), createdAt: zod.string() })),
+  /** Why the contract cannot be prepared yet (null = it can). */
+  blockedReason: zod.enum(CONTRACT_BLOCKED_REASONS).nullable(),
 });
 export const AdminContractItem = zod.object({
   id: zod.number(),
@@ -250,6 +257,13 @@ export const AdminContractItem = zod.object({
   monthlyRent: zod.number(),
   signingPaid: zod.boolean(),
   movedInOn: zod.string().nullable(),
+  type: ContractTypeSchema,
+  regime: RentRegimeSchema,
+  /** Real end after a withdrawal or the owner's notice (4+4). */
+  effectiveEnd: zod.string().nullable(),
+  withdrawalOn: zod.string().nullable(),
+  noticeOn: zod.string().nullable(),
+  noticeReason: zod.string().nullable(),
 });
 export const AdminContractsResponse = zod.object({
   requests: zod.array(AdminContractRequest),

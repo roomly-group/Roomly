@@ -41,6 +41,21 @@ export const ORDINARY_TRANSITORY_MONTHS = { MIN: 1, MAX: 18 } as const;
 export const FREE_CONTRACT_YEARS = 4 as const;
 /** Tenant's notice to leave a 4+4 contract (months). */
 export const FREE_CONTRACT_TENANT_NOTICE_MONTHS = 6 as const;
+/** Owner's notice of non-renewal before the first term of a 4+4 (months, art. 3 L. 431/98). */
+export const FREE_CONTRACT_OWNER_NOTICE_MONTHS = 6 as const;
+/**
+ * Reasons that let the owner deny the renewal at the first term (art. 3 c. 1
+ * L. 431/1998, letters a–g). Labels live in the frontend translations.
+ *   a  the home is needed for the owner, spouse, parents, children or relatives (2nd degree)
+ *   b  owner is a company/body that needs it for its public, social or religious aims
+ *   c  the tenant has another free and suitable home in the same comune
+ *   d  the building is badly damaged and must be rebuilt, or its safety is at risk
+ *   e  the building must be fully renovated or demolished (works incompatible with the tenant)
+ *   f  the tenant does not live in the home continuously without a good reason
+ *   g  the owner wants to sell and owns no other home besides their own
+ */
+export const ART3_REASONS = ["art3_a", "art3_b", "art3_c", "art3_d", "art3_e", "art3_f", "art3_g"] as const;
+export type Art3Reason = (typeof ART3_REASONS)[number];
 
 /** Tax facts shown to an owner who picks the free regime (confirmed explicitly). */
 export const FREE_REGIME_FLAT_TAX_PCT = 21 as const;
@@ -656,6 +671,25 @@ export function freeContractFirstTerm(startDate: string): string {
   end.setUTCDate(end.getUTCDate() - 1);
   return end.toISOString().slice(0, 10);
 }
+
+/** End date of a 4+4 contract's second term (after the automatic renewal): start + 8 years − 1 day. */
+export function freeContractSecondTerm(startDate: string): string {
+  return freeContractFirstTerm(addMonthsIso(startDate, FREE_CONTRACT_YEARS * 12));
+}
+
+/** Last day the owner may send the notice of non-renewal: first term − 6 months. */
+export function ownerNoticeDeadline(firstTerm: string): string {
+  return addMonthsIso(firstTerm, -FREE_CONTRACT_OWNER_NOTICE_MONTHS);
+}
+
+/** Day a 4+4 tenancy ends after the tenant's withdrawal: communication + 6 months (never after the current term). */
+export function withdrawalEndDate(communicatedOn: string, currentTerm: string): string {
+  const end = addMonthsIso(communicatedOn, FREE_CONTRACT_TENANT_NOTICE_MONTHS);
+  return end < currentTerm ? end : currentTerm;
+}
+
+/** The end date to show: the real end after a withdrawal or notice, otherwise the current term. */
+export const effectiveEndDate = (row: { endDate: string; effectiveEnd: string | null }) => row.effectiveEnd ?? row.endDate;
 
 /**
  * Length of a contract in months, as [whole months, months counting a started one].

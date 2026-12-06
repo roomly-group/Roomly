@@ -36,6 +36,7 @@ import { useSetBlocked } from '@/hooks/use-safety';
 import { ReportDialog, type ReportSubject } from '@/components/shared/report-dialog';
 import { useFormat } from '@/hooks/use-format';
 import { ChatVisits } from '@/components/chat-visits';
+import { ChatProposal } from '@/components/chat-proposal';
 
 // ===================== CONFIGURATION =====================
 
@@ -863,6 +864,7 @@ function ConversationPanel({
         )}
 
         {conversation && <ChatVisits conversation={conversation} />}
+        {conversation && <ChatProposal conversation={conversation} />}
 
         {copied && (
           <p

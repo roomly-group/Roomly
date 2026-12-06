@@ -13,6 +13,7 @@ import adminRouter from "./admin.js";
 import safetyRouter from "./safety.js";
 import flowRouter from "./flow.js";
 import contractImportRouter from "./contract-import.js";
+import nativeFlowRouter from "./native-flow.js";
 import { API_ROUTE_PATHS } from "@workspace/api-zod";
 
 const router: IRouter = Router();
@@ -23,6 +24,7 @@ router.use(chatRouter);
 router.use(contractImportRouter);
 router.use(contractsRouter);
 router.use(flowRouter);
+router.use(nativeFlowRouter);
 router.use(verificationRouter);
 router.use(adminRouter);
 router.use(safetyRouter);

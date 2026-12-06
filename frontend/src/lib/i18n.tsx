@@ -8,6 +8,7 @@ import { passwordResetTranslations } from './i18n-password-reset';
 import { studentContractTranslations } from './i18n-student-contract';
 import { flowTranslations } from './i18n-flow';
 import { contractImportTranslations } from './i18n-contract-import';
+import { nativeFlowTranslations } from './i18n-native-flow';
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { getAuthSession } from '@/lib/auth-session';
 import { patchAccount, useAccount } from '@/lib/account-cache';
@@ -83,6 +84,7 @@ export const translations = {
     ...studentContractTranslations.en,
     ...flowTranslations.en,
     ...contractImportTranslations.en,
+    ...nativeFlowTranslations.en,
     'nav.findRoom': 'Find a room',
     'nav.messages': 'Messages',
     'nav.myProfile': 'My profile',
@@ -927,6 +929,7 @@ export const translations = {
     ...studentContractTranslations.it,
     ...flowTranslations.it,
     ...contractImportTranslations.it,
+    ...nativeFlowTranslations.it,
     'nav.findRoom': 'Trova una stanza',
     'nav.messages': 'Messaggi',
     'nav.myProfile': 'Il mio profilo',
@@ -1766,6 +1769,7 @@ export const translations = {
     ...studentContractTranslations.es,
     ...flowTranslations.es,
     ...contractImportTranslations.es,
+    ...nativeFlowTranslations.es,
     'nav.findRoom': 'Encontrar una habitación',
     'nav.messages': 'Mensajes',
     'nav.myProfile': 'Mi perfil',
@@ -2444,6 +2448,7 @@ export const translations = {
     ...studentContractTranslations.fr,
     ...flowTranslations.fr,
     ...contractImportTranslations.fr,
+    ...nativeFlowTranslations.fr,
     'nav.findRoom': 'Trouver une chambre',
     'nav.messages': 'Messages',
     'nav.myProfile': 'Mon profil',
@@ -3121,6 +3126,7 @@ export const translations = {
     ...studentContractTranslations.de,
     ...flowTranslations.de,
     ...contractImportTranslations.de,
+    ...nativeFlowTranslations.de,
     'nav.findRoom': 'Zimmer finden',
     'nav.messages': 'Nachrichten',
     'nav.myProfile': 'Mein Profil',
@@ -3798,6 +3804,7 @@ export const translations = {
     ...studentContractTranslations.pt,
     ...flowTranslations.pt,
     ...contractImportTranslations.pt,
+    ...nativeFlowTranslations.pt,
     'nav.findRoom': 'Encontrar um quarto',
     'nav.messages': 'Mensagens',
     'nav.myProfile': 'Meu perfil',

@@ -30,6 +30,8 @@ import {
   ORDINARY_TRANSITORY_MONTHS,
   OwnerContractDetailResponse,
   PENDING_CONTRACT_FILE_TTL_HOURS,
+  REQUEST_DOCUMENT_RETENTION_MONTHS,
+  SIGNED_CONTRACT_STATUSES,
   STUDENT_CONTRACT_MONTHS,
   SignedDocumentUrlResponse,
   UpdateListingConcordatoBody,
@@ -68,7 +70,7 @@ const FILE_JOB_BATCH = 200 as const;
 /** Most rooms shown in step 2 of the wizard. */
 const IMPORT_ROOMS_LIMIT = 200 as const;
 /** Contract steps an owner may add documents to (an imported contract starts "registrato"). */
-const LIVE_CONTRACT_STATUSES = ["firmato", "registrato"] as const;
+const LIVE_CONTRACT_STATUSES = SIGNED_CONTRACT_STATUSES;
 /** Payment methods the owner marks as paid by hand. */
 const MANUAL_PAYMENT_METHODS = ["bonifico", "contanti"] as const;
 /** Every file kind that can be uploaded (wizard files + later documents). */
@@ -188,8 +190,8 @@ async function loadOwnerContract(ownerId: string, contractId: number) {
   } | null;
 }
 
-/** Creates the monthly rows from `from` to the contract end (SQL function of migration 025). */
-async function generatePayments(contractId: number, from: string) {
+/** Creates the monthly rows from `from` to the contract end (SQL function of migration 025). Also used by the 4+4 renewal job. */
+export async function generatePayments(contractId: number, from: string) {
   const { error } = await supabaseAdmin.rpc("genera_rate_contratto", {
     p_contratto: contractId,
     p_dal: from,
@@ -963,19 +965,33 @@ router.get(CONTRACT_IMPORT_ROUTE_PATHS.ADMIN_CONTRACT_DOCUMENT_BY_ID, requireAut
 /**
  * Deletes contract files Roomly may no longer keep:
  *   1. wizard files never attached to a contract, after PENDING_CONTRACT_FILE_TTL_HOURS;
+ *      files of a chat request with no contract, after REQUEST_DOCUMENT_RETENTION_MONTHS;
  *   2. files of contracts that ended more than CONTRACT_FILE_RETENTION_YEARS ago (point 20b).
  * Returns how many files were deleted.
  */
 export async function purgeContractFiles(now = new Date()) {
   let deleted = 0;
   const pendingBefore = new Date(now.getTime() - PENDING_CONTRACT_FILE_TTL_HOURS * 60 * 60 * 1000).toISOString();
+  // Wizard files only: files of a chat request (conversazione_id) wait for the contract longer.
   const { data: pending, error: pendingError } = await supabaseAdmin
     .from(DOCUMENTS_TABLE)
     .select("id, percorso")
     .is("contratto_id", null)
+    .is("conversazione_id", null)
     .lt("created_at", pendingBefore)
     .limit(FILE_JOB_BATCH);
   if (pendingError) throw pendingError;
+  // Files of a request that never became a contract (need, enrolment certificate).
+  const requestBefore = new Date(now);
+  requestBefore.setUTCMonth(requestBefore.getUTCMonth() - REQUEST_DOCUMENT_RETENTION_MONTHS);
+  const { data: unusedRequestFiles, error: unusedError } = await supabaseAdmin
+    .from(DOCUMENTS_TABLE)
+    .select("id, percorso")
+    .is("contratto_id", null)
+    .not("conversazione_id", "is", null)
+    .lt("created_at", requestBefore.toISOString())
+    .limit(FILE_JOB_BATCH);
+  if (unusedError) throw unusedError;
 
   const retentionLimit = `${now.getUTCFullYear() - CONTRACT_FILE_RETENTION_YEARS}${now.toISOString().slice(4, 10)}`;
   // Ended = closed (concluso_il) or past the end date; cancelled contracts count from their end date.
@@ -991,7 +1007,7 @@ export async function purgeContractFiles(now = new Date()) {
     : { data: [], error: null };
   if (oldError) throw oldError;
 
-  const rows = [...(pending ?? []), ...(old ?? [])] as { id: number; percorso: string }[];
+  const rows = [...(pending ?? []), ...(unusedRequestFiles ?? []), ...(old ?? [])] as { id: number; percorso: string }[];
   if (!rows.length) return 0;
   const { error: storageError } = await supabaseAdmin.storage.from(CONTRACTS_BUCKET).remove(rows.map((row) => row.percorso));
   if (storageError) throw storageError;

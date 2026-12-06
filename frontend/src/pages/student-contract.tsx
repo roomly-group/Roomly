@@ -1,9 +1,18 @@
 import { useEffect, useState } from 'react';
-import { Check, ChevronDown, ChevronRight, MessageCircle } from 'lucide-react';
+import { Check, ChevronDown, ChevronRight, CircleAlert, FileCheck2, FileText, MessageCircle, X } from 'lucide-react';
 import { Link } from 'wouter';
 import { useQueryClient } from '@tanstack/react-query';
 import { getListConversationsQueryKey } from '@workspace/api-client-react';
-import { signingPayment, type CoverageChoice, type StudentContractStage, type StudentJourneyItem, type StudentPastContractItem } from '@workspace/api-zod';
+import {
+  DECLARATION_LIMITS,
+  signingPayment,
+  withdrawalEndDate,
+  type CoverageChoice,
+  type StudentContractStage,
+  type StudentJourneyItem,
+  type StudentPastContractItem,
+  type ContractType,
+} from '@workspace/api-zod';
 import { useLanguage } from '@/lib/i18n';
 import { APP_ROUTES } from '@/lib/constants';
 import { cn } from '@/lib/utils';
@@ -12,6 +21,9 @@ import { useToast } from '@/hooks/use-toast';
 import { useCancelConversation } from '@/hooks/use-cancel-conversation';
 import { getStudentContractQueryKey, useStudentContract } from '@/hooks/use-student-contract';
 import { useChooseCoverage, usePayContract } from '@/hooks/use-flow';
+import { useProposalActions, useStudentDeclaration, useStudentWithdrawal } from '@/hooks/use-native-flow';
+import { fetchOnboarding } from '@/lib/onboarding';
+import { PdfPickButton, pdfFileProblem, useNativeFlowErrorText, useProposalTerms } from '@/components/shared/native-flow-ui';
 import { AppShell, Avatar } from '@/components/layout/app-shell';
 import { PageIntro } from '@/components/shared/page-intro';
 import { EmptyState } from '@/components/shared/empty-state';
@@ -49,6 +61,11 @@ const STUDENT_CONTRACT_TEST_IDS = {
   BUTTON_COVERAGE_PREFIX: 'button-coverage-',
   BUTTON_PAY: 'button-pay-signing',
   BUTTON_PAY_RENT: 'button-pay-rent',
+  BUTTON_SEND_DECLARATION: 'button-send-declaration',
+  FILE_DECLARATION: 'file-declaration',
+  FILE_NEED: 'file-student-need',
+  BUTTON_WITHDRAW: 'button-withdraw-contract',
+  BUTTON_CONFIRM_WITHDRAW: 'button-confirm-withdraw',
 } as const;
 
 const COVERAGE_LABELS: Record<CoverageChoice, { label: TranslationKey; hint: TranslationKey }> = {
@@ -65,7 +82,33 @@ const STEPS: { stage: StudentContractStage; label: TranslationKey }[] = [
 ];
 
 /** Contract steps after the signature (the rental is running or about to). */
-const SIGNED_STATUSES = ['firmato', 'registrato'] as const;
+const SIGNED_STATUSES = ['firmato', 'in_attesa_attestazione', 'registrato', 'rinnovato'] as const;
+const LABEL_CLASS = 'mb-1.5 block text-xs font-extrabold text-pine';
+const ERROR_TEXT_CLASS = 'mt-2 flex items-start gap-1.5 text-sm font-bold text-terracotta';
+
+/** Stable id of a request on this page (a contract without chat uses its own id). */
+const journeyKey = (journey: StudentJourneyItem) => (journey.conversationId != null ? `c${journey.conversationId}` : `k${journey.contract?.id ?? 0}`);
+
+/**
+ * Hero sentence of an accepted request: always the one thing the student
+ * does next (or what Roomly is doing), in the order the steps unlock.
+ */
+function nextStepText(journey: StudentJourneyItem): TranslationKey {
+  if (journey.contract) return 'nativeContract.nextPreparing';
+  if (journey.coverage == null) return 'studentContract.acceptedText';
+  if (journey.proposal?.status !== 'accettata') return 'nativeContract.nextDates';
+  if (journey.declarationNeeded) return 'nativeContract.nextDeclaration';
+  if (journey.needDocumentMissing) return 'nativeContract.nextNeed';
+  if (journey.declaration?.status === 'in_revisione') return 'nativeContract.nextReview';
+  return 'nativeContract.nextPreparing';
+}
+
+/** Legal note under the page: it names the law of the contract type being followed. */
+const FOOTNOTE_BY_TYPE: Record<ContractType, TranslationKey> = {
+  transitorio_studenti: 'studentContract.footnote',
+  transitorio_ordinario: 'nativeContract.footnoteOrdinary',
+  libero_4_4: 'nativeContract.footnoteFree',
+};
 
 const CARD_CLASS = 'rounded-2xl border border-pine/10 bg-paper shadow-rest';
 const CARD_TITLE_CLASS = 'text-lg font-black tracking-[-0.03em] text-pine';
@@ -110,15 +153,23 @@ function pillOf(journey: StudentJourneyItem, today: string): { label: Translatio
       return { label: 'studentContract.pillPending', tone: 'sun' };
     case 'sign':
       if (contract?.status === 'in_attesa_firma') return { label: 'studentContract.pillToSign', tone: 'sun' };
+      // Before Roomly prepares the contract: the student's documents are missing or being checked.
+      if (!contract && (journey.declarationNeeded || journey.needDocumentMissing || journey.declaration?.status === 'in_revisione')) {
+        return { label: 'nativeContract.pillDocuments', tone: 'sun' };
+      }
       return { label: contract ? 'studentContract.pillPreparing' : 'studentContract.pillAccepted', tone: 'mint' };
     case 'move_in':
       return contract && contract.startDate !== today
         ? { label: 'studentContract.pillMoveInOn', tone: 'sun', date: contract.startDate }
         : { label: 'studentContract.pillMoveInToday', tone: 'sun' };
     default:
+      if (contract?.status === 'in_attesa_attestazione') return { label: 'nativeContract.pillAttestation', tone: 'mint' };
       return { label: 'studentContract.pillActive', tone: 'mint' };
   }
 }
+
+/** Last day of the stay: the real end after a withdrawal (4+4), otherwise the end of the current term. */
+const endOf = (contract: NonNullable<StudentJourneyItem['contract']>) => contract.effectiveEnd ?? contract.endDate;
 
 /** Date formatters for this page: long in sentences, short ("13 nov") in lists. */
 function useDates() {
@@ -228,6 +279,51 @@ function buildTimeline(journey: StudentJourneyItem, today: string, t: Translate,
   const sent = signed || contract?.status === 'in_attesa_firma';
   const covered = journey.coverage != null || contract != null;
   const signedAndPaid = signed && (contract?.signingPaid ?? false);
+  // Steps of contracts prepared from dates agreed in the chat (Napoli rules).
+  const type = contract?.type ?? journey.proposal?.type;
+  const agreed = contract != null || journey.proposal?.status === 'accettata';
+  const studentDocs = !contract && journey.proposal?.status === 'accettata' && type === 'transitorio_studenti';
+  const declarationDone = journey.declaration?.status === 'approvata';
+  // Roomly can prepare the contract only once dates are agreed and the documents are in.
+  const docsPending = journey.declarationNeeded || journey.declaration?.status === 'in_revisione' || journey.needDocumentMissing;
+  const readyToPrepare = covered && (contract != null || (agreed && !docsPending));
+  // Requests without a contract go through the chat proposal; older contracts had none.
+  const flowSteps: TimelineItem[] = journey.proposal || !contract
+    ? [
+        {
+          key: 'proposal',
+          label: t('nativeContract.tlProposal'),
+          state: agreed ? 'done' : 'current',
+          meta: agreed ? undefined : t('studentContract.metaNow'),
+        },
+        ...(studentDocs
+          ? [
+              {
+                key: 'declaration',
+                label: t('nativeContract.tlDeclaration'),
+                state: (declarationDone ? 'done' : 'current') as TimelineState,
+                meta: declarationDone
+                  ? undefined
+                  : journey.declaration?.status === 'in_revisione'
+                    ? t('nativeContract.metaChecking')
+                    : t('nativeContract.metaToSend'),
+              },
+            ]
+          : []),
+      ]
+    : [];
+  // Canone concordato from the chat flow: the attestazione comes between signing and registration.
+  const attestationStep: TimelineItem[] =
+    journey.proposal && type && type !== 'libero_4_4'
+      ? [
+          {
+            key: 'attestation',
+            label: t('nativeContract.tlAttestation'),
+            state: contract?.status === 'in_attesa_attestazione' ? 'current' : contract?.registeredOn || contract?.status === 'firmato' ? 'done' : 'todo',
+            meta: t('studentContract.metaByRoomly'),
+          },
+        ]
+      : [];
   return [
     {
       key: 'accepted',
@@ -241,15 +337,16 @@ function buildTimeline(journey: StudentJourneyItem, today: string, t: Translate,
       state: covered ? 'done' : 'current',
       meta: journey.coverage ? t(COVERAGE_LABELS[journey.coverage].label) : covered ? undefined : t('studentContract.metaToChoose'),
     },
+    ...flowSteps,
     {
       key: 'prepared',
       label: t('studentContract.tlPrepared'),
-      state: sent ? 'done' : covered ? 'current' : 'todo',
+      state: sent ? 'done' : readyToPrepare ? 'current' : 'todo',
       meta: sent
         ? contract?.signatureRequestedAt
           ? short(contract.signatureRequestedAt)
           : undefined
-        : covered
+        : readyToPrepare
           ? t('studentContract.metaInProgress')
           : t('studentContract.metaByRoomly'),
     },
@@ -259,6 +356,7 @@ function buildTimeline(journey: StudentJourneyItem, today: string, t: Translate,
       state: signedAndPaid ? 'done' : sent ? 'current' : 'todo',
       meta: signedAndPaid ? (contract?.signedOn ? short(contract.signedOn) : undefined) : sent ? t('studentContract.metaNow') : undefined,
     },
+    ...attestationStep,
     {
       key: 'registered',
       label: t('studentContract.tlRegistered'),
@@ -328,12 +426,12 @@ function TermsCard({ journey, chatHref }: { journey: StudentJourneyItem; chatHre
     { label: t('studentContract.termRent'), value: fill(t('studentContract.termRentValue'), { price: dates.price(contract.monthlyRent) }) },
     {
       label: t('studentContract.termPeriod'),
-      value: `${dates.long(contract.startDate)} – ${dates.long(contract.endDate)} · ${fill(t('contracts.months'), { n: contract.months })}`,
+      value: `${dates.long(contract.startDate)} – ${dates.long(endOf(contract))} · ${fill(t('contracts.months'), { n: contract.months })}`,
     },
   ];
   if (journey.coverage === 'garanzia') rows.push({ label: t('studentContract.termDeposit'), value: t('studentContract.termGuarantee') });
   else if (contract.deposit != null) rows.push({ label: t('studentContract.termDeposit'), value: dates.price(contract.deposit) });
-  rows.push({ label: t('studentContract.termType'), value: t('studentContract.termTypeValue') });
+  rows.push({ label: t('studentContract.termType'), value: t(`contractType.${contract.type}` as TranslationKey) });
   if (isSigned(journey)) {
     rows.push({
       label: t('studentContract.termRegistration'),
@@ -428,6 +526,323 @@ function CoverageCard({ journey }: { journey: StudentJourneyItem }) {
       >
         {t('studentContract.coverageConfirm')}
       </button>
+    </section>
+  );
+}
+
+/** Dates and rent agreed (or being agreed) in the chat with the owner. */
+function ProposalCard({ journey, chatHref }: { journey: StudentJourneyItem; chatHref: string | null }) {
+  const { t } = useLanguage();
+  const terms = useProposalTerms();
+  const proposal = journey.proposal;
+  const toAnswer = proposal?.status === 'in_attesa' && !proposal.mine;
+  return (
+    <section className={cn(CARD_CLASS, 'p-6')}>
+      <h2 className={CARD_TITLE_CLASS}>{t('nativeContract.proposalTitle')}</h2>
+      <p className="mt-2 leading-6 text-ink">
+        {!proposal
+          ? t('nativeContract.noProposal')
+          : proposal.status === 'accettata'
+            ? fill(t('nativeContract.proposalAgreed'), { terms: terms(proposal) })
+            : toAnswer
+              ? fill(t('nativeContract.proposalPending'), { terms: terms(proposal) })
+              : fill(t('proposal.pendingMine'), { terms: terms(proposal) })}
+      </p>
+      {chatHref && (toAnswer || !proposal) && (
+        <ChatLink href={chatHref} tone="secondary" label={t('nativeContract.answerInChat')} className="mt-4 w-full sm:w-auto" />
+      )}
+    </section>
+  );
+}
+
+/** A PDF picked and already uploaded (its id goes with the declaration). */
+type UploadedPdf = { id: number; name: string };
+
+/**
+ * Transitorio studenti: the student declares university, course and residence
+ * (outside Napoli) with the enrolment PDF; Roomly checks it before preparing
+ * the contract. After a refusal the reason is shown and the form comes back.
+ */
+function DeclarationCard({ journey }: { journey: StudentJourneyItem }) {
+  const { t } = useLanguage();
+  const { toast } = useToast();
+  const errorText = useNativeFlowErrorText();
+  const conversationId = journey.conversationId ?? 0;
+  const { uploadFile, send } = useStudentDeclaration(conversationId);
+  const declaration = journey.declaration;
+  const [form, setForm] = useState({
+    university: declaration?.university ?? '',
+    course: declaration?.course ?? '',
+    residence: declaration?.residenceCity ?? '',
+  });
+  const [file, setFile] = useState<UploadedPdf | null>(null);
+  const [truthful, setTruthful] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  // University and course start from the profile (the student can change them).
+  useEffect(() => {
+    if (!journey.declarationNeeded || declaration) return;
+    let active = true;
+    fetchOnboarding()
+      .then((profile) => {
+        if (!active) return;
+        setForm((current) => ({
+          ...current,
+          university: current.university || profile.universita || '',
+          course: current.course || profile.corso_di_studio || '',
+        }));
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [journey.declarationNeeded, declaration]);
+
+  if (journey.conversationId == null) return null;
+  if (!journey.declarationNeeded) {
+    if (!declaration) return null;
+    return (
+      <section className={cn(CARD_CLASS, 'flex items-center gap-3 p-6')}>
+        <StepDot state={declaration.status === 'approvata' ? 'done' : 'current'} />
+        <p className="font-black text-pine">{declaration.status === 'approvata' ? t('nativeContract.approved') : t('nativeContract.reviewing')}</p>
+      </section>
+    );
+  }
+
+  const pick = async (picked: File) => {
+    const problem = pdfFileProblem(picked);
+    if (problem) {
+      setError(t(problem));
+      return;
+    }
+    setError(null);
+    try {
+      const uploaded = await uploadFile.mutateAsync(picked);
+      setFile({ id: uploaded.id, name: picked.name });
+    } catch (uploadError) {
+      setError(errorText(uploadError));
+    }
+  };
+
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const university = form.university.trim();
+    const course = form.course.trim();
+    const residence = form.residence.trim();
+    if (university.length < 2 || course.length < 2 || residence.length < 2 || !file || !truthful) {
+      setError(t('nativeContract.missingFields'));
+      return;
+    }
+    setError(null);
+    try {
+      await send.mutateAsync({ university, course, residenceCity: residence, fileId: file.id, truthful: true });
+      toast({ title: t('nativeContract.sent') });
+    } catch (sendError) {
+      setError(errorText(sendError));
+    }
+  };
+
+  return (
+    <section className={cn(CARD_CLASS, 'p-6')}>
+      <h2 className={CARD_TITLE_CLASS}>{t('nativeContract.declarationTitle')}</h2>
+      <p className="mt-1 text-sm leading-6 text-sage">{t('nativeContract.declarationIntro')}</p>
+      {declaration?.status === 'rifiutata' && (
+        <p className="mt-3 flex items-start gap-2 rounded-xl bg-terracotta-mist px-4 py-3 text-sm font-bold text-terracotta" role="alert">
+          <CircleAlert size={16} className="mt-0.5 shrink-0" aria-hidden />
+          {fill(t('nativeContract.refused'), { note: declaration.note ?? '' })}
+        </p>
+      )}
+      <form onSubmit={(event) => void submit(event)} className="mt-4 space-y-4">
+        <div className="grid gap-4 sm:grid-cols-2">
+          <label className="block">
+            <span className={LABEL_CLASS}>{t('nativeContract.university')}</span>
+            <input
+              value={form.university}
+              onChange={(e) => setForm((current) => ({ ...current, university: e.target.value }))}
+              maxLength={DECLARATION_LIMITS.UNIVERSITY_MAX_CHARS}
+              className="form-input"
+              autoComplete="organization"
+            />
+          </label>
+          <label className="block">
+            <span className={LABEL_CLASS}>{t('nativeContract.course')}</span>
+            <input
+              value={form.course}
+              onChange={(e) => setForm((current) => ({ ...current, course: e.target.value }))}
+              maxLength={DECLARATION_LIMITS.COURSE_MAX_CHARS}
+              className="form-input"
+            />
+          </label>
+          <label className="block sm:col-span-2">
+            <span className={LABEL_CLASS}>{t('nativeContract.residence')}</span>
+            <input
+              value={form.residence}
+              onChange={(e) => setForm((current) => ({ ...current, residence: e.target.value }))}
+              maxLength={DECLARATION_LIMITS.CITY_MAX_CHARS}
+              className="form-input"
+              autoComplete="address-level2"
+            />
+            <span className="mt-1.5 block text-xs font-bold text-sage">{t('nativeContract.residenceHint')}</span>
+          </label>
+        </div>
+        <div>
+          <p className={LABEL_CLASS}>{t('nativeContract.file')}</p>
+          {file ? (
+            <div className="flex min-h-12 items-center gap-3 rounded-xl border border-line bg-mint-mist/60 px-4">
+              <FileText size={18} className="shrink-0 text-shutter" aria-hidden />
+              <span className="min-w-0 flex-1 truncate text-sm font-extrabold text-ink">{file.name}</span>
+              <button
+                type="button"
+                onClick={() => setFile(null)}
+                className="inline-flex min-h-11 items-center gap-1 text-sm font-black text-terracotta"
+                aria-label={`${t('import.remove')} ${file.name}`}
+              >
+                <X size={15} aria-hidden /> {t('import.remove')}
+              </button>
+            </div>
+          ) : (
+            <PdfPickButton
+              label={t('nativeContract.fileChoose')}
+              pending={uploadFile.isPending}
+              onPick={(picked) => void pick(picked)}
+              testId={STUDENT_CONTRACT_TEST_IDS.FILE_DECLARATION}
+            />
+          )}
+        </div>
+        <label className="flex cursor-pointer items-start gap-3">
+          <input type="checkbox" checked={truthful} onChange={(e) => setTruthful(e.target.checked)} className="mt-0.5 h-5 w-5 shrink-0 accent-shutter" />
+          <span className="text-sm font-black text-pine">{t('nativeContract.truthful')}</span>
+        </label>
+        {error && (
+          <p className={ERROR_TEXT_CLASS} role="alert">
+            <CircleAlert size={16} className="mt-0.5 shrink-0" aria-hidden /> {error}
+          </p>
+        )}
+        {/* Secondary tone: the amber key action of this screen is the deposit/guarantee choice. */}
+        <button
+          type="submit"
+          disabled={send.isPending || uploadFile.isPending}
+          className={cn(BUTTON_CLASS, BUTTON_TONES.secondary, 'w-full disabled:opacity-60')}
+          data-testid={STUDENT_CONTRACT_TEST_IDS.BUTTON_SEND_DECLARATION}
+        >
+          {t('nativeContract.send')}
+        </button>
+      </form>
+    </section>
+  );
+}
+
+/** Transitorio ordinario with the student's need: the PDF that proves it. */
+function NeedDocumentCard({ journey }: { journey: StudentJourneyItem }) {
+  const { t } = useLanguage();
+  const { toast } = useToast();
+  const errorText = useNativeFlowErrorText();
+  const { uploadNeed } = useProposalActions(journey.conversationId ?? 0);
+  if (!journey.needDocumentMissing || journey.conversationId == null) return null;
+  const pick = async (file: File) => {
+    const problem = pdfFileProblem(file);
+    if (problem) {
+      toast({ title: t(problem), variant: 'destructive' });
+      return;
+    }
+    try {
+      await uploadNeed.mutateAsync(file);
+      toast({ title: t('nativeContract.needDone') });
+    } catch (uploadError) {
+      toast({ title: errorText(uploadError), variant: 'destructive' });
+    }
+  };
+  return (
+    <section className={cn(CARD_CLASS, 'p-6')}>
+      <h2 className={CARD_TITLE_CLASS}>{t('nativeContract.needTitle')}</h2>
+      <p className="mt-1 text-sm leading-6 text-sage">{t('nativeContract.needText')}</p>
+      <PdfPickButton
+        label={t('nativeContract.needUpload')}
+        pending={uploadNeed.isPending}
+        onPick={(file) => void pick(file)}
+        testId={STUDENT_CONTRACT_TEST_IDS.FILE_NEED}
+        className="mt-4"
+      />
+    </section>
+  );
+}
+
+/** End of the stay; on a 4+4 also the first term and the withdrawal (6 months' notice). */
+function EndCard({ journey, today }: { journey: StudentJourneyItem; today: string }) {
+  const { t } = useLanguage();
+  const { toast } = useToast();
+  const dates = useDates();
+  const errorText = useNativeFlowErrorText();
+  const withdraw = useStudentWithdrawal();
+  const [date, setDate] = useState(today);
+  const [confirming, setConfirming] = useState(false);
+  const contract = journey.contract;
+  if (!contract) return null;
+  const isFree = contract.type === 'libero_4_4';
+  const endPreview = withdrawalEndDate(date, contract.endDate);
+
+  const confirm = async () => {
+    try {
+      await withdraw.mutateAsync({ contractId: contract.id, date });
+      toast({ title: t('nativeContract.withdrawDone') });
+    } catch (withdrawError) {
+      toast({ title: errorText(withdrawError), variant: 'destructive' });
+    }
+    setConfirming(false);
+  };
+
+  return (
+    <section className={cn(CARD_CLASS, 'p-6')}>
+      <h2 className={CARD_TITLE_CLASS}>{t('studentContract.endTitle')}</h2>
+      <p className="mt-2 leading-6 text-ink">{fill(t('studentContract.endText'), { date: dates.long(endOf(contract)) })}</p>
+      {isFree && contract.firstTerm && !contract.withdrawalOn && (
+        <p className="mt-1 text-sm leading-6 text-sage">{fill(t('nativeContract.firstTerm'), { date: dates.long(contract.firstTerm) })}</p>
+      )}
+      {contract.withdrawalOn && (
+        <p className="mt-3 flex items-center gap-2 rounded-xl bg-cream px-4 py-3 text-sm font-bold text-pine">
+          <FileCheck2 size={16} className="shrink-0 text-shutter" aria-hidden />
+          {fill(t('nativeContract.withdrawnOn'), { date: dates.long(contract.withdrawalOn), end: dates.long(endOf(contract)) })}
+        </p>
+      )}
+      {contract.canWithdraw && (
+        <div className="mt-5 border-t border-line pt-5">
+          <h3 className="font-black text-pine">{t('nativeContract.withdrawTitle')}</h3>
+          <p className="mt-1 text-sm leading-6 text-sage">{t('nativeContract.withdrawText')}</p>
+          <div className="mt-3 flex flex-wrap items-end gap-3">
+            <label className="block">
+              <span className={LABEL_CLASS}>{t('nativeContract.withdrawDate')}</span>
+              <input type="date" value={date} max={today} onChange={(e) => setDate(e.target.value)} className="form-input h-12 w-auto" />
+            </label>
+            <button
+              type="button"
+              onClick={() => setConfirming(true)}
+              disabled={!date || withdraw.isPending}
+              className={cn(BUTTON_CLASS, BUTTON_TONES.danger, 'disabled:opacity-60')}
+              data-testid={STUDENT_CONTRACT_TEST_IDS.BUTTON_WITHDRAW}
+            >
+              {t('nativeContract.withdrawButton')}
+            </button>
+          </div>
+        </div>
+      )}
+      <AlertDialog open={confirming} onOpenChange={setConfirming}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t('nativeContract.withdrawConfirmTitle')}</AlertDialogTitle>
+            <AlertDialogDescription>{fill(t('nativeContract.withdrawConfirm'), { date: dates.long(endPreview) })}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t('proposal.cancel')}</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => void confirm()}
+              className={DESTRUCTIVE_ACTION_CLASS}
+              data-testid={STUDENT_CONTRACT_TEST_IDS.BUTTON_CONFIRM_WITHDRAW}
+            >
+              {t('nativeContract.withdrawButton')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </section>
   );
 }
@@ -650,7 +1065,7 @@ function JourneyView({
             </div>
             <div className="mt-2 flex flex-wrap justify-between gap-x-4 text-sm text-mint-wash">
               <span>{monthLabel}</span>
-              <span>{fill(t('studentContract.until'), { date: dates.long(contract.endDate) })}</span>
+              <span>{fill(t('studentContract.until'), { date: dates.long(endOf(contract)) })}</span>
             </div>
           </div>
           <HeroDivider />
@@ -675,10 +1090,7 @@ function JourneyView({
         </HeroPanel>
         <RentCard journey={journey} paymentsEnabled={paymentsEnabled} />
         <TermsCard journey={journey} chatHref={chatHref} />
-        <section className={cn(CARD_CLASS, 'p-6')}>
-          <h2 className={CARD_TITLE_CLASS}>{t('studentContract.endTitle')}</h2>
-          <p className="mt-2 leading-6 text-ink">{fill(t('studentContract.endText'), { date: dates.long(contract.endDate) })}</p>
-        </section>
+        <EndCard journey={journey} today={today} />
       </div>
     );
   }
@@ -740,10 +1152,13 @@ function JourneyView({
       <HeroPanel title={journey.roomTitle} subtitle={journey.roomAddress} pill={pill}>
         <HeroDivider />
         <h3 className="text-lg font-black text-mint-mist">{fill(t('studentContract.acceptedTitle'), { owner: journey.ownerName })}</h3>
-        <p className="mt-1 leading-6 text-mint-wash">{t('studentContract.acceptedText')}</p>
+        <p className="mt-1 leading-6 text-mint-wash">{t(nextStepText(journey))}</p>
         {chatHref && <ChatLink href={chatHref} tone="secondary" label={t('studentContract.openChat')} className="mt-5" />}
       </HeroPanel>
       {!contract && <CoverageCard journey={journey} />}
+      {!contract && <ProposalCard journey={journey} chatHref={chatHref} />}
+      {!contract && <DeclarationCard journey={journey} />}
+      {!contract && <NeedDocumentCard journey={journey} />}
       {timeline}
       <TermsCard journey={journey} chatHref={chatHref} />
     </div>
@@ -832,7 +1247,8 @@ export function StudentContractPage() {
   const client = useQueryClient();
   const { data, isLoading, isError, refetch } = useStudentContract();
   const cancelConversation = useCancelConversation();
-  const [selected, setSelected] = useState(0);
+  // The shown request, by a stable key: the list order can change after a refresh.
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [confirmCancel, setConfirmCancel] = useState(false);
 
   // Back from Stripe Checkout (?pagamento=ok): thank the student, drop the flag.
@@ -847,13 +1263,16 @@ export function StudentContractPage() {
   }, [client, t, toast]);
 
   const journeys = data?.journeys ?? [];
-  // The list can shrink after a refresh (e.g. a cancelled request): fall back to the first one.
-  const selectedIndex = selected < journeys.length ? selected : 0;
+  // The list can shrink or reorder after a refresh (e.g. a cancelled request, a step done): keep
+  // showing the same request, or fall back to the first one when it is gone.
+  const foundIndex = selectedKey == null ? -1 : journeys.findIndex((item) => journeyKey(item) === selectedKey);
+  const selectedIndex = foundIndex >= 0 ? foundIndex : 0;
   const journey = journeys[selectedIndex];
   const others = journeys.map((item, index) => ({ journey: item, index })).filter((item) => item.index !== selectedIndex);
 
   const selectJourney = (index: number) => {
-    setSelected(index);
+    const item = journeys[index];
+    setSelectedKey(item ? journeyKey(item) : null);
     window.scrollTo({ top: 0 });
   };
 
@@ -918,7 +1337,7 @@ export function StudentContractPage() {
 
             {others.length > 0 && <OtherJourneys items={others} today={data.today} onSelect={selectJourney} />}
             {data.pastContracts.length > 0 && <PastContracts items={data.pastContracts} />}
-            {journey && <p className="text-xs leading-5 text-sage">{t('studentContract.footnote')}</p>}
+            {journey && <p className="text-xs leading-5 text-sage">{t(FOOTNOTE_BY_TYPE[journey.contract?.type ?? journey.proposal?.type ?? 'transitorio_studenti'])}</p>}
           </div>
         )}
       </div>
