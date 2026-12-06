@@ -1,7 +1,7 @@
 import { useMemo, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from 'wouter';
-import { ArrowRight, BadgeCheck, FileSignature, Flag, Home, MessageCircle, RefreshCw, ShieldCheck } from 'lucide-react';
+import { ArrowRight, BadgeCheck, FileSignature, Flag, Headset, Home, MessageCircle, RefreshCw, ShieldCheck } from 'lucide-react';
 import { customFetch } from '../../local-libs/api-client-react/src/custom-fetch';
 import { API_BASE_PATH, API_ROUTE_PATHS, type AdminStats } from '@workspace/api-zod';
 import { useLanguage } from '@/lib/i18n';
@@ -129,7 +129,17 @@ export function AdminDashboardPage() {
           title={t('adminDashboard.title')}
           description={t('adminDashboard.subtitle')}
           action={
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-3">
+              {/* Roomly desk (/admin/roomly): visits, student declarations,
+                  contract preparation and attestazioni. Same look as the primary Button. */}
+              <Link
+                href={APP_ROUTES.ADMIN_DESK}
+                className="inline-flex items-center justify-center gap-2 rounded-xl bg-shutter px-4 py-2.5 text-sm font-extrabold text-mint-mist transition-all duration-200 hover:bg-pine active:scale-[.98]"
+                data-testid="link-admin-desk"
+              >
+                <Headset size={16} aria-hidden />
+                {t('adminDashboard.deskButton')}
+              </Link>
               {stats ? (
                 <span className="text-xs font-bold text-sage">
                   {fill(t('adminDashboard.updatedAt'), { time: timeFormat.format(new Date(stats.generatedAt)) })}
