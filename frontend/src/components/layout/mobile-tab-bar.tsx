@@ -13,7 +13,7 @@ const MOBILE_TAB_BAR_TEST_IDS = {
 /**
  * Phone navigation (under 640px): the same links as the header
  * (Esplora · Messaggi · Contratti · Profilo for students,
- * Panoramica · Messaggi · Contratti · Profilo for owners). A spacer keeps the
+ * Dashboard · Messaggi · Contratti · Profilo for owners). A spacer keeps the
  * footer clear of the fixed bar.
  */
 export function MobileTabBar() {
@@ -39,7 +39,7 @@ export function MobileTabBar() {
                 <Link
                   href={link.href}
                   aria-current={active ? 'page' : undefined}
-                  className={`flex h-full flex-col items-center justify-center gap-1 rounded-xl text-xs font-extrabold transition-colors ${
+                  className={`flex h-full flex-col items-center justify-center gap-1 rounded-xl text-center text-xs font-extrabold leading-tight transition-colors ${
                     active ? 'text-shutter' : 'text-sage'
                   }`}
                   data-testid={`${MOBILE_TAB_BAR_TEST_IDS.LINK_TAB_PREFIX}${link.key}`}

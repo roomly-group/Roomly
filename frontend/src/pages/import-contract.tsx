@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from 'react';
-import { Check, ChevronLeft, CircleAlert, FileText, Loader2, Upload, Wallet, X } from 'lucide-react';
+import { Check, ChevronLeft, CircleAlert, CircleCheck, FileText, Loader2, Upload, Wallet, X } from 'lucide-react';
 import { Link, useLocation } from 'wouter';
 import {
   CONTRACT_FILE_MAX_BYTES,
@@ -34,6 +34,7 @@ import { AppShell } from '@/components/layout/app-shell';
 import { PageIntro } from '@/components/shared/page-intro';
 import { QueryError } from '@/components/shared/query-error';
 import { Button } from '@/components/shared/button';
+import AddressAutocomplete, { type AddressFeature } from '@/components/AddressAutocomplete';
 import {
   ConcordatoFields,
   EMPTY_CONCORDATO_DRAFT,
@@ -85,6 +86,21 @@ const PAYMENT_LABELS: Record<ImportPaymentMethod, TranslationKey> = {
 /** Today as YYYY-MM-DD in the user's time zone (dates are compared as text). */
 const todayIso = () => new Date().toLocaleDateString('sv-SE');
 const toNumber = (value: string) => (value.trim() ? Number(value.replace(',', '.')) : NaN);
+
+/**
+ * Street + number and city of a Geoapify suggestion (same reading as the new
+ * listing form), cut to the import limits so the backend never refuses them.
+ */
+function addressFromFeature(feature: AddressFeature) {
+  const props = feature.properties ?? {};
+  const address =
+    [props.street, props.housenumber].filter(Boolean).join(' ') || props.address_line1 || props.name || '';
+  const city = props.city || props.town || props.village || props.county || '';
+  return {
+    newAddress: address.slice(0, IMPORT_LIMITS.ROOM_ADDRESS_MAX_CHARS),
+    newCity: city.slice(0, IMPORT_LIMITS.CITY_MAX_CHARS),
+  };
+}
 
 // ===================== FORM STATE =====================
 
@@ -565,20 +581,23 @@ export function ImportContractPage() {
                       <Field label={t('import.roomNewTitle')} error={show(!form.newTitle.trim()) && t('import.fieldsMissing')}>
                         <input value={form.newTitle} onChange={(e) => set({ newTitle: e.target.value })} maxLength={IMPORT_LIMITS.ROOM_TITLE_MAX_CHARS} className="form-input" />
                       </Field>
-                      <div className="grid gap-4 sm:grid-cols-[1fr_180px]">
-                        <Field label={t('import.roomNewAddress')} error={show(!form.newAddress.trim()) && t('import.fieldsMissing')}>
-                          <input
-                            value={form.newAddress}
-                            onChange={(e) => set({ newAddress: e.target.value })}
-                            maxLength={IMPORT_LIMITS.ROOM_ADDRESS_MAX_CHARS}
-                            autoComplete="street-address"
-                            className="form-input"
-                          />
-                        </Field>
-                        <Field label={t('import.roomNewCity')} error={show(!form.newCity.trim()) && t('import.fieldsMissing')}>
-                          <input value={form.newCity} onChange={(e) => set({ newCity: e.target.value })} maxLength={IMPORT_LIMITS.CITY_MAX_CHARS} className="form-input" />
-                        </Field>
-                      </div>
+                      {/* Address from the address API (Geoapify): picking a suggestion fills
+                          address and city; typing again clears them, so only a picked one counts. */}
+                      <Field
+                        label={t('import.roomNewAddress')}
+                        hint={t('newListing.addressHint')}
+                        error={show(!form.newAddress.trim() || !form.newCity.trim()) && t('import.roomAddressPick')}
+                      >
+                        <AddressAutocomplete
+                          onPlaceSelect={(feature) => set(addressFromFeature(feature))}
+                          onClear={() => set({ newAddress: '', newCity: '' })}
+                        />
+                        {form.newAddress && form.newCity && (
+                          <span className="mt-2 flex items-center gap-1.5 text-xs font-bold text-shutter">
+                            <CircleCheck size={14} className="shrink-0" aria-hidden /> {form.newAddress}, {form.newCity}
+                          </span>
+                        )}
+                      </Field>
                       {inNapoli && (
                         <RentRegimeField
                           regime={form.newRegime}

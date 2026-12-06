@@ -3,7 +3,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { peekLastKnownRole, peekRoleCache } from '@/lib/role-cache';
 import { useAccount } from '@/lib/account-cache';
 import { Link, useLocation } from 'wouter';
-import { ArrowRight, Home, ListOrdered, LogOut, Mail, Menu, ShieldCheck, UserRound } from 'lucide-react';
+import { ArrowRight, Home, LayoutDashboard, ListOrdered, LogOut, Mail, Menu, ShieldCheck, UserRound } from 'lucide-react';
 import { getAuthSession } from '@/lib/auth-session';
 import { logOut } from '@/lib/logout';
 import { useLanguage } from '@/lib/i18n';
@@ -21,6 +21,7 @@ const PROFILE_MENU_TEST_IDS = {
   LINK_FULL_PROFILE: 'link-full-profile',
   BUTTON_LOGOUT: 'button-logout',
   LINK_BACK: 'link-menu-back',
+  LINK_OWNER_DASHBOARD: 'link-owner-dashboard',
 } as const;
 
 // Avatar button + dropdown panel with account info, an optional extra row
@@ -78,6 +79,11 @@ export function ProfileMenu({
   const backTarget = mainPageFor(peekRoleCache() ?? peekLastKnownRole()) === APP_ROUTES.HOME
     ? { href: APP_ROUTES.HOME, label: 'nav.backToHome' as const, icon: <Home size={15} /> }
     : { href: APP_ROUTES.WAITLIST_CONFIRMED, label: 'nav.backToWaitlist' as const, icon: <ListOrdered size={15} /> };
+
+  // Owner accounts only (students never see it): shortcut to the owner dashboard,
+  // hidden while already on it. The page itself is guarded by RequireOwner.
+  const knownRole = peekRoleCache() ?? peekLastKnownRole();
+  const showOwnerDashboard = knownRole?.owner === true && location !== APP_ROUTES.OWNER_DASHBOARD;
 
   const userEmail = account?.email ?? fallbackEmail;
   const displayName =
@@ -150,7 +156,19 @@ export function ProfileMenu({
             </Link>
           ) : null}
 
-          {(peekRoleCache() ?? peekLastKnownRole())?.role === 'admin' ? (
+          {showOwnerDashboard ? (
+            <Link
+              href={APP_ROUTES.OWNER_DASHBOARD}
+              onClick={() => setMenuOpen(false)}
+              className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-xl border border-pine/10 py-2.5 text-sm font-bold text-pine transition-colors hover:bg-mint-mist"
+              data-testid={PROFILE_MENU_TEST_IDS.LINK_OWNER_DASHBOARD}
+            >
+              <LayoutDashboard size={15} />
+              {t('nav.ownerDashboard')}
+            </Link>
+          ) : null}
+
+          {knownRole?.role === 'admin' ? (
             <Link
               href={APP_ROUTES.ADMIN_DASHBOARD}
               onClick={() => setMenuOpen(false)}

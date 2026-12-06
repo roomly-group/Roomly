@@ -55,6 +55,29 @@ function pinHtml(color: string, svgPath: string, size = 34) {
 const HOME_PATH = '<path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/>';
 const CAP_PATH = '<path d="M22 10 12 5 2 10l10 5 10-5Z"/><path d="M6 12v5c3 2 9 2 12 0v-5"/>';
 const DOT_PATH = '<circle cx="12" cy="12" r="4" fill="currentColor"/>';
+/** Text styles of the popup opened by clicking a nearby place (app font and palette). */
+const POPUP_NAME_CLASS = 'block font-sans text-sm font-extrabold text-ink';
+const POPUP_DETAIL_CLASS = 'mt-0.5 block font-sans text-xs font-bold text-sage';
+
+/**
+ * Content of a nearby place's popup: its name, then category and walking time.
+ * Built with textContent, never innerHTML: place names come from map data,
+ * so they are always treated as plain text (no HTML injection).
+ */
+function placePopup(name: string, detail: string) {
+  const root = document.createElement('div');
+  const title = document.createElement('strong');
+  title.className = POPUP_NAME_CLASS;
+  title.textContent = name;
+  const line = document.createElement('span');
+  line.className = POPUP_DETAIL_CLASS;
+  line.textContent = detail;
+  root.append(title, line);
+  return root;
+}
+
+/** Walking minutes for a distance, at least 1. */
+const walkMinutes = (meters: number) => Math.max(1, Math.round(meters / WALK_M_PER_MIN));
 
 /**
  * Listing map: the room (approximate), its university, the straight line
@@ -94,8 +117,15 @@ export function ListingMap({
       }
       for (const place of places ?? []) {
         const category = categoryOf(place.category);
-        const title = place.name || (category ? t(category.label) : '');
-        L.marker([place.latitude, place.longitude], { icon: L.divIcon({ html: pinHtml('#0f6e56', DOT_PATH, 22), className: '', iconSize: [22, 22], iconAnchor: [11, 11] }), title }).addTo(map);
+        const categoryLabel = category ? t(category.label) : '';
+        const title = place.name || categoryLabel;
+        // Clicking (or tapping) a place opens a popup saying what it is, so the
+        // identical green dots can be told apart on phones too (no hover there).
+        const walk = t('listingDetail.walkMinutes').replace('{n}', String(walkMinutes(place.meters)));
+        const detail = categoryLabel && place.name ? `${categoryLabel} · ${walk}` : walk;
+        L.marker([place.latitude, place.longitude], { icon: L.divIcon({ html: pinHtml('#0f6e56', DOT_PATH, 22), className: '', iconSize: [22, 22], iconAnchor: [11, 11] }), title, keyboard: true })
+          .bindPopup(placePopup(title, detail))
+          .addTo(map);
         bounds.extend([place.latitude, place.longitude]);
       }
       map.fitBounds(bounds.pad(0.25), { maxZoom: 16 });
@@ -130,8 +160,7 @@ export function ListingMap({
             const category = categoryOf(place.category);
             const Icon = category?.icon ?? UNKNOWN_CATEGORY_ICON;
             const categoryLabel = category ? t(category.label) : '';
-            const minutes = Math.max(1, Math.round(place.meters / WALK_M_PER_MIN));
-            const walk = t('listingDetail.walkMinutes').replace('{n}', String(minutes));
+            const walk = t('listingDetail.walkMinutes').replace('{n}', String(walkMinutes(place.meters)));
             return (
               <li key={place.category} className="flex min-h-[64px] items-center gap-3 rounded-xl border border-pine/10 bg-paper px-4 py-3">
                 <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-mint-mist text-shutter" aria-hidden>

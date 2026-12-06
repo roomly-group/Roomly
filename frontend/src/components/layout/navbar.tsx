@@ -99,9 +99,13 @@ export function useAppNav() {
   const isBrowsePage = OWNER_BROWSE_PATHS.includes(location) || location.startsWith(`${APP_ROUTES.LISTINGS}/`);
   const owner = location.startsWith(APP_ROUTES.OWNER_DASHBOARD) || (isOwner && isBrowsePage);
 
+  // The owner dashboard tab: first in the owner header, and also added to the
+  // student header for owners, so they can reach it from every app page.
+  const dashboardLink = { href: APP_ROUTES.OWNER_DASHBOARD, key: 'overview', label: t('nav.overview'), shortLabel: t('nav.overview'), icon: LayoutDashboard };
+
   const allLinks = owner
     ? [
-        { href: APP_ROUTES.OWNER_DASHBOARD, key: 'overview', label: t('nav.overview'), shortLabel: t('nav.overview'), icon: LayoutDashboard },
+        dashboardLink,
         { href: APP_ROUTES.OWNER_MESSAGES, key: 'messages', label: t('nav.messages'), shortLabel: t('nav.messages'), icon: MessageCircle },
         { href: APP_ROUTES.OWNER_CONTRACTS, key: 'contracts', label: t('nav.contracts'), shortLabel: t('nav.contracts'), icon: FileText },
         { href: APP_ROUTES.OWNER_PROFILE, key: 'my-profile', label: t('nav.myProfile'), shortLabel: t('nav.profileShort'), icon: UserRound },
@@ -117,14 +121,18 @@ export function useAppNav() {
   // admin-only; plain authenticated users only ever see "Il mio profilo".
   // Owners keep "Messaggi" and "Contratti". The owner header is only shown
   // to owners (owner pages are behind RequireOwner), so it is not filtered.
+  // Owners also get the Dashboard tab in front; students (isOwner false) never do.
   const links = owner
     ? allLinks
-    : allLinks.filter(
-        (link) =>
-          isAdmin ||
-          !ADMIN_ONLY_NAV_KEYS.includes(link.key) ||
-          (isOwner && OWNER_KEPT_NAV_KEYS.includes(link.key)),
-      );
+    : [
+        ...(isOwner ? [dashboardLink] : []),
+        ...allLinks.filter(
+          (link) =>
+            isAdmin ||
+            !ADMIN_ONLY_NAV_KEYS.includes(link.key) ||
+            (isOwner && OWNER_KEPT_NAV_KEYS.includes(link.key)),
+        ),
+      ];
 
   const isActive = (href: string) =>
     location === href ||
