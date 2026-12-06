@@ -47,9 +47,12 @@ import { AppShell, Avatar } from '@/components/layout/app-shell';
 import { ListingPhotoPlaceholder } from '@/components/shared/listing-card';
 import { QueryError } from '@/components/shared/query-error';
 import { getAuthSession } from '@/lib/auth-session';
+import { getRoleInfo } from '@/lib/auth-role';
+import { peekLastKnownRole } from '@/lib/role-cache';
 import { cn } from '@/lib/utils';
 import {
   MESSAGE_MAX_LENGTH_CHARS,
+  OWNER_REQUEST_CODE,
   REQUEST_COOLDOWN_CODE,
   REQUEST_REJECTION_COOLDOWN_DAYS,
   SAFETY_ERROR_CODES,
@@ -74,6 +77,7 @@ const DETAIL_TEST_IDS = {
   LINK_SIMILAR: 'link-similar-rooms',
   BUTTON_REPORT_LISTING: 'button-report-listing',
   STATUS_REQUEST: 'status-listing-request',
+  STATUS_OWNER_CANNOT_REQUEST: 'status-owner-cannot-request',
 } as const;
 /** Milliseconds in a day, for the wait after a rejected request (RMY-18). */
 const MS_PER_DAY = 86_400_000 as const;
@@ -208,6 +212,9 @@ export function ListingDetail() {
     query: { queryKey: getListConversationsQueryKey() },
   });
   const [currentUserId, setCurrentUserId] = useState<string | null>(null);
+  // Owner accounts cannot request rooms (the backend refuses them too). Starts
+  // from the last known role so the button does not flash, then is checked.
+  const [isOwnerAccount, setIsOwnerAccount] = useState(() => peekLastKnownRole()?.owner === true);
   const [selectedPhotoIndex, setSelectedPhotoIndex] = useState<number | null>(null);
   const [showContact, setShowContact] = useState(false);
   const [firstMessage, setFirstMessage] = useState('');
@@ -218,7 +225,20 @@ export function ListingDetail() {
   const startConversation = useStartConversation();
 
   useEffect(() => {
-    setCurrentUserId(getAuthSession()?.user.id ?? null);
+    const user = getAuthSession()?.user ?? null;
+    setCurrentUserId(user?.id ?? null);
+    // The page may be left before the role answers: then nothing is set.
+    let cancelled = false;
+    getRoleInfo(user)
+      .then((info) => {
+        if (!cancelled) setIsOwnerAccount(info.owner);
+      })
+      .catch(() => {
+        // Momentary error: keep the last known value.
+      });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   // The search this page was opened from, for the back link and the university to measure from.
@@ -258,7 +278,7 @@ export function ListingDetail() {
   const existingListingConversation = studentConversation && !canAskAgain ? studentConversation : undefined;
   // An accepted request on another room does not block new ones: only an active
   // rental contract does, and the backend answers that with a 409 (see below).
-  const canRequest = Boolean(listing?.available) && !isOwnListing && !existingListingConversation;
+  const canRequest = Boolean(listing?.available) && !isOwnListing && !isOwnerAccount && !existingListingConversation;
 
   const getStartConversationErrorMessage = () => {
     const error: unknown = startConversation.error;
@@ -273,6 +293,9 @@ export function ListingDetail() {
         ? data.error
         : '';
 
+    if (status === 403 && apiErrorCode(error) === OWNER_REQUEST_CODE) {
+      return t('listingDetail.ownerCannotRequest');
+    }
     if (status === 409) {
       // RMY-12: one of the two blocked the other.
       if (apiErrorCode(error) === SAFETY_ERROR_CODES.BLOCKED) {
@@ -339,7 +362,7 @@ export function ListingDetail() {
   const sendFirstMessage = (event: React.FormEvent) => {
     event.preventDefault();
     const body = firstMessage.trim();
-    if (!body || startConversation.isPending || isOwnListing) return;
+    if (!body || startConversation.isPending || isOwnListing || isOwnerAccount) return;
     startConversation.mutate(
       { data: { listingId, body } },
       {
@@ -463,12 +486,18 @@ export function ListingDetail() {
       <button
         type="button"
         onClick={() => setContactOpen(true)}
-        disabled={startConversation.isPending || isLoadingConversations}
+        disabled={startConversation.isPending || isLoadingConversations || isOwnerAccount}
         className="hidden h-[52px] w-full items-center justify-center rounded-xl bg-sun text-[15px] font-black text-ink transition-[background-color,transform] duration-200 hover:bg-sun-hover active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 laptop:flex"
         data-testid={LISTING_DETAIL_TEST_IDS.BUTTON_CONTACT_OWNER}
       >
         {t('listingDetail.requestRoom')}
       </button>
+      {/* Owner accounts: the button stays grayed out, and this line says why. */}
+      {isOwnerAccount && (
+        <p className="text-sm font-bold text-sage laptop:mt-3" data-testid={DETAIL_TEST_IDS.STATUS_OWNER_CANNOT_REQUEST}>
+          {t('listingDetail.ownerCannotRequest')}
+        </p>
+      )}
       <p className="mt-4 text-xs font-black uppercase tracking-[0.12em] text-sage laptop:mt-5">{t('listingDetail.stepsTitle')}</p>
       <ol className="mt-3 space-y-3">
         {(['listingDetail.step1', 'listingDetail.step2', 'listingDetail.step3'] as const).map((key, index) => (
@@ -745,6 +774,15 @@ export function ListingDetail() {
             >
               {t('listingDetail.goToChat')}
             </Link>
+          ) : isOwnerAccount && listing.available ? (
+            // Owner accounts: the same request button, grayed out (the card explains why).
+            <button
+              type="button"
+              disabled
+              className="h-12 shrink-0 rounded-xl bg-sun px-6 text-[15px] font-black text-ink disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {t('listingDetail.requestShort')}
+            </button>
           ) : (
             <Link href={similarHref} className="flex h-12 shrink-0 items-center rounded-xl border border-outline px-5 text-sm font-extrabold text-pine">
               {t('listingDetail.similarRooms')}
@@ -753,7 +791,7 @@ export function ListingDetail() {
         </div>
       </div>
 
-      <DialogPrimitive.Root open={showContact && !isOwnListing} onOpenChange={setContactOpen}>
+      <DialogPrimitive.Root open={showContact && !isOwnListing && !isOwnerAccount} onOpenChange={setContactOpen}>
         <DialogPrimitive.Portal>
           <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-scrim data-[state=open]:animate-in data-[state=open]:fade-in-0" />
           <DialogPrimitive.Content

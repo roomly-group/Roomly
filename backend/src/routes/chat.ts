@@ -14,6 +14,7 @@ import {
   DELETED_MESSAGE_TYPE,
   MESSAGE_MAX_LENGTH_CHARS,
   MESSAGES_PAGE_SIZE,
+  OWNER_REQUEST_CODE,
   REQUEST_COOLDOWN_CODE,
   REQUEST_REJECTION_COOLDOWN_DAYS,
   SAFETY_ERROR_CODES,
@@ -332,6 +333,20 @@ router.post(API_ROUTE_PATHS.CONVERSATIONS, requireAuth, requireAppAccess, messag
       return res
         .status(200)
         .json(ListConversationsResponse.parse([await conversationResponseFor(existingChat.id, userId)]));
+    }
+
+    // Owner accounts publish rooms, they cannot request them: no new request
+    // and no reopened one. Checked here, after the "chat already open" answer
+    // above, so an owner can still reach a chat that existed before this rule.
+    // `owner` is a trusted flag set only server-side (migration 003).
+    const { data: requester, error: requesterError } = await supabaseAdmin
+      .from("utenti")
+      .select("owner")
+      .eq("id", userId)
+      .maybeSingle();
+    if (requesterError) throw requesterError;
+    if (requester?.owner === true) {
+      return res.status(403).json({ error: "Owners cannot request rooms", code: OWNER_REQUEST_CODE });
     }
 
     // Rejected by the owner: the student may ask again only after the wait (RMY-18).

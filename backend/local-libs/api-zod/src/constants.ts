@@ -126,6 +126,12 @@ export const REQUEST_REJECTION_COOLDOWN_DAYS = 30 as const;
 export const REQUEST_COOLDOWN_CODE = "request_cooldown" as const;
 
 /**
+ * `code` of the 403 answer when an owner account (utenti.owner) tries to
+ * request a room: owners publish rooms, they cannot request them.
+ */
+export const OWNER_REQUEST_CODE = "owner_cannot_request" as const;
+
+/**
  * `code` of a refused POST /api/register (RMY-14). The signup page turns each
  * into a friendly, translated text; Supabase's own wording is never shown.
  */

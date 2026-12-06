@@ -346,6 +346,7 @@ export const translations = {
     'listingDetail.requestCooldown': 'The owner declined your last request. You can ask again from {date}.',
     'listingDetail.roomUnavailable': 'This room is no longer available.',
     'listingDetail.cannotMessageSelf': 'You can’t message yourself about your own listing.',
+    'listingDetail.ownerCannotRequest': 'Owner accounts can’t request rooms.',
     'messages.back': 'Back to inbox',
 
     'messages.ownerInboxEyebrow': 'Owner inbox',
@@ -1189,6 +1190,7 @@ export const translations = {
     'listingDetail.requestCooldown': 'Il proprietario ha rifiutato la tua ultima richiesta. Puoi chiedere di nuovo dal {date}.',
     'listingDetail.roomUnavailable': 'Questa stanza non è più disponibile.',
     'listingDetail.cannotMessageSelf': 'Non puoi scrivere a te stesso per il tuo annuncio.',
+    'listingDetail.ownerCannotRequest': 'Gli account proprietario non possono richiedere stanze.',
     'messages.back': 'Torna ai messaggi',
 
     'messages.ownerInboxEyebrow': 'Posta del proprietario',
@@ -2027,6 +2029,7 @@ export const translations = {
     'listingDetail.requestCooldown': 'El propietario rechazó tu última solicitud. Puedes volver a pedirla a partir del {date}.',
     'listingDetail.roomUnavailable': 'Esta habitación ya no está disponible.',
     'listingDetail.cannotMessageSelf': 'No puedes escribirte a ti mismo sobre tu propio anuncio.',
+    'listingDetail.ownerCannotRequest': 'Las cuentas de propietario no pueden solicitar habitaciones.',
     'messages.back': 'Volver a la bandeja',
 
     'messages.ownerInboxEyebrow': 'Bandeja del propietario',
@@ -2706,6 +2709,7 @@ export const translations = {
     'listingDetail.requestCooldown': 'Le propriétaire a refusé ta dernière demande. Tu pourras redemander à partir du {date}.',
     'listingDetail.roomUnavailable': 'Cette chambre n\'est plus disponible.',
     'listingDetail.cannotMessageSelf': 'Vous ne pouvez pas vous écrire pour votre propre annonce.',
+    'listingDetail.ownerCannotRequest': 'Les comptes propriétaire ne peuvent pas demander de chambre.',
     'messages.back': 'Retour à la boîte de réception',
 
     'messages.ownerInboxEyebrow': 'Boîte du propriétaire',
@@ -3384,6 +3388,7 @@ export const translations = {
     'listingDetail.requestCooldown': 'Der Vermieter hat deine letzte Anfrage abgelehnt. Du kannst ab dem {date} erneut anfragen.',
     'listingDetail.roomUnavailable': 'Dieses Zimmer ist nicht mehr verfügbar.',
     'listingDetail.cannotMessageSelf': 'Du kannst dir zu deiner eigenen Anzeige nicht selbst schreiben.',
+    'listingDetail.ownerCannotRequest': 'Vermieter-Konten können keine Zimmer anfragen.',
     'messages.back': 'Zurück zum Posteingang',
 
     'messages.ownerInboxEyebrow': 'Posteingang des Eigentümers',
@@ -4063,6 +4068,7 @@ export const translations = {
     'listingDetail.requestCooldown': 'O proprietário recusou o teu último pedido. Podes pedir de novo a partir de {date}.',
     'listingDetail.roomUnavailable': 'Este quarto já não está disponível.',
     'listingDetail.cannotMessageSelf': 'Não podes enviar mensagem a ti próprio no teu anúncio.',
+    'listingDetail.ownerCannotRequest': 'As contas de proprietário não podem pedir quartos.',
     'messages.back': 'Voltar à caixa de entrada',
 
     'messages.ownerInboxEyebrow': 'Caixa de entrada do proprietário',
